@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 
 /// Routes renderer `invoke(channel,args)` calls to the daemon, mirroring
@@ -40,6 +41,8 @@ final class BridgeRouter: @unchecked Sendable {
         ConversationStreams.shared.onEvent = { [weak self] channel, payload in
             self?.push(channel: channel, payload: payload)
         }
+        // `daemonReady` in Electron main; reuse a reachable daemon or start the bundled kernel.
+        _ = await DaemonSupervisor.shared.start()
         _ = ConversationStreams.shared.subscribe(sessionId: "*")
     }
 
@@ -220,6 +223,139 @@ final class BridgeRouter: @unchecked Sendable {
             return .string(result["text"]?.stringValue ?? "")
 
         // ---- Timeout-customized pure appOp forwards (not picked up by generated table) ----
+        // Shared appOp fall-through in Electron (channel name == op name).
+        case "get_media_capabilities", "get_video", "get_tech_feed":
+            return try await appOp(channel, input: input)
+        case "generate_image", "create_video":
+            return try await appOp(channel, input: input, timeoutMs: 180_000)
+        case "security_records", "revoke_capability_grant",
+             "world_record_observation", "world_get_entity", "world_get_workspace_state", "world_list_workspace_summaries",
+             "world_get_live_snapshot", "world_list_observations",
+             "world_retention_list_policies", "world_retention_upsert_policy", "world_retention_delete_policy",
+             "world_link_identity", "world_revoke_identity_link",
+             "runtime_trigger_list_rules", "runtime_trigger_upsert_rule", "runtime_trigger_delete_rule",
+             "list_gateway_executions":
+            return try await appOp(channel, input: input)
+
+        // Package/capability installs (long timeouts in Electron).
+        case "install_conversation_package": return try await appOp("install_conversation_package", input: input, timeoutMs: 5 * 60_000)
+        case "remove_conversation_package": return try await appOp("remove_conversation_package", input: input, timeoutMs: 5 * 60_000)
+        case "fetch_marketplace_repo": return try await appOp("fetch_marketplace_repo", input: input, timeoutMs: 30_000)
+        case "import_skill_from_url": return try await appOp("import_skill_from_url", input: input, timeoutMs: 60_000)
+
+        // `list_memory_index`: Electron maps `memoryType`, then renders `list_memory` entries.
+        case "list_memory_index":
+            let result = try await appOp("list_memory", ["scope": .string(input["scope"]?.stringValue == "global" ? "global" : "project")], input: input)
+            let entries = result["entries"]?.arrayValue ?? []
+            return .array(entries.map { entry in
+                let type = entry["type"]?.stringValue ?? "context"
+                let key = entry["key"]?.stringValue ?? ""
+                let value = entry["value"]?.stringValue ?? ""
+                return .string("[\(type)] \(key): \(value)")
+            })
+        // `write_memory_entry`: Electron passes `memoryType` as `type`, returns `.ok`.
+        case "write_memory_entry":
+            let result = try await appOp("write_memory_entry", ["type": input["memoryType"] ?? .null], input: input)
+            return .bool(result["ok"]?.boolValue == true)
+        case "delete_memory_entry":
+            let result = try await appOp("delete_memory_entry", ["type": input["memoryType"] ?? .null], input: input)
+            return .bool(result["deleted"]?.boolValue == true)
+
+        case "extract_document_text":
+            guard let name = input["name"]?.stringValue, let data = input["data"]?.stringValue else { throw DaemonError.invalidRequest("extract_document_text requires name and data") }
+            return .object(["text": .string(try await DocumentText.extract(name: name, data: data))])
+        case "test_mcp_server": return try await appOp("test_mcp_server", input: input, timeoutMs: 45_000)
+        case "open_file_in_editor":
+            guard let filePathArg = input["filePath"]?.stringValue else { throw DaemonError.invalidRequest("open_file_in_editor requires filePath") }
+            let home = NSHomeDirectory()
+            let rawCwd = input["cwd"]?.stringValue?.trimmingCharacters(in: .whitespaces)
+            let baseDir = URL(fileURLWithPath: (rawCwd?.isEmpty == false ? rawCwd! : home)).standardizedFileURL.path
+            var cleaned = filePathArg.trimmingCharacters(in: .whitespaces)
+            cleaned = cleaned.replacingOccurrences(of: #"#L?\d+(?:-\d+)?$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            if cleaned.hasPrefix("./") { cleaned = String(cleaned.dropFirst(2)) }
+            func resolvePath(_ base: String, _ rel: String) -> String {
+                if rel.hasPrefix("/") { return URL(fileURLWithPath: rel).standardizedFileURL.path }
+                return URL(fileURLWithPath: base).appendingPathComponent(rel).standardizedFileURL.path
+            }
+            let fm = FileManager.default
+            var filePath = resolvePath(baseDir, cleaned)
+            if !fm.fileExists(atPath: filePath), !cleaned.hasPrefix("/") {
+                let baseName = URL(fileURLWithPath: baseDir).lastPathComponent
+                let normalized = cleaned.replacingOccurrences(of: "\\", with: "/")
+                if !baseName.isEmpty, normalized.hasPrefix(baseName + "/") {
+                    let alt = resolvePath(baseDir, String(normalized.dropFirst(baseName.count + 1)))
+                    if fm.fileExists(atPath: alt) { filePath = alt }
+                }
+            }
+            guard fm.fileExists(atPath: filePath) else { return .object(["success": .bool(false), "error": .string("未找到文件：\(cleaned)")]) }
+            let ok = await MainActor.run { NSWorkspace.shared.open(URL(fileURLWithPath: filePath)) }
+            return .object(["success": .bool(ok)])
+
+
+        // `speech` reserved: Electron currently returns false in this checkout.
+        case "start_speech_recognition", "stop_speech_recognition": return .bool(false)
+
+        // `get_pet_window_state`.
+        case "get_pet_window_state": return .bool(false)
+
+        // ---- Daemon lifecycle ----
+        case "start_daemon":
+            return .bool(await DaemonSupervisor.shared.start())
+        case "stop_daemon":
+            return .bool(await DaemonSupervisor.shared.stop())
+        case "restart_daemon":
+            return .bool(await DaemonSupervisor.shared.restart())
+
+        // ---- Kernel runtime updater (local-only, P0) ----
+        case "runtime_get_info":
+            let live = try? await DaemonClient.shared.request("health", timeoutMs: 2_000)
+            let kernel = KernelRuntime.resolve()
+            let manifest = kernel.manifest
+            let currentVersion = live?["version"]?.stringValue?.nilIfEmpty ?? manifest?.version ?? "unknown"
+            return .object([
+                "currentVersion": .string(currentVersion),
+                "piVersion": manifest?.piVersion.map(JSONValue.string) ?? .null,
+                "buildTime": manifest?.buildTime.map(JSONValue.string) ?? .null,
+                "gitCommit": manifest?.gitCommit.map(JSONValue.string) ?? .null,
+                "isHotUpdated": .bool(kernel.source == .hotUpdate),
+                "runtimePath": .string(live?["runtimePath"]?.stringValue ?? kernel.runtimeDir),
+                "builtInVersion": .null,
+                "builtInPath": .string(Bundle.main.resourceURL?.appendingPathComponent("node-daemon").path ?? ""),
+            ])
+        case "runtime_check_update":
+            let kernel = KernelRuntime.resolve()
+            return .object(["hasUpdate": .bool(false), "currentVersion": .string(kernel.manifest?.version ?? "unknown")])
+        case "runtime_download_apply":
+            throw DaemonError.unsupported("当前版本暂未启用在线拉取，请使用本地离线包安装 (.zip) 或运行 yarn kernel:update")
+        case "runtime_rollback":
+            _ = await DaemonSupervisor.shared.stop()
+            let result = KernelRuntime.rollbackHotKernel(toBuiltIn: true)
+            _ = await DaemonSupervisor.shared.start()
+            return .object(["success": .bool(result.success)])
+        case "runtime_install_local":
+            let zipPath = input["zipPath"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !zipPath.isEmpty else { return .object(["success": .bool(false), "error": .string("请先选择本地内核更新包 (.zip)")]) }
+            do {
+                _ = await DaemonSupervisor.shared.stop()
+                let installed = try await KernelRuntime.installKernelFromZip(zipPath: zipPath)
+                push(channel: "aether:runtime-update-progress", payload: .object(["stage": .string("restarting"), "percent": .number(90)]))
+                let ok = await DaemonSupervisor.shared.start()
+                push(channel: "aether:runtime-update-progress", payload: .object(["stage": .string(ok ? "completed" : "error"), "percent": .number(ok ? 100 : 0)]))
+                return .object(["success": .bool(ok), "version": .string(installed.version), "releaseId": .string(installed.releaseId)])
+            } catch {
+                return .object(["success": .bool(false), "error": .string(error.localizedDescription)])
+            }
+        case "runtime_select_zip_file":
+            return await MainActor.run { () -> JSONValue in
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = false
+                panel.canChooseFiles = true
+                panel.allowedContentTypes = [.zip]
+                panel.canCreateDirectories = false
+                guard panel.runModal() == .OK, let url = panel.url else { return .null }
+                return .string(url.path)
+            }
+
         case "get_snapshot": return try await appOp("get_snapshot", ["includeStopped": .bool(input["includeStopped"]?.boolValue == true)], input: input)
         case "superagent_submit": return try await appOp("superagent_submit", input: input, timeoutMs: 70_000)
         case "execute_through_gateway": return try await appOp("execute_through_gateway", input: input, timeoutMs: 70_000)

@@ -113,6 +113,7 @@ enum ShellPaths {
     static func webIndex() -> URL? {
         let fm = FileManager.default
         var candidates: [URL] = []
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("web/index.html"), fm.fileExists(atPath: bundled.path) { return bundled }
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
         candidates.append(cwd.appendingPathComponent("apps/desktop/dist/index.html"))
         candidates.append(cwd.appendingPathComponent("dist/index.html"))
