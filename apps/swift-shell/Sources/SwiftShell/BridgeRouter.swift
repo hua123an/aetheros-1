@@ -265,6 +265,96 @@ final class BridgeRouter: @unchecked Sendable {
             guard let name = input["name"]?.stringValue, let data = input["data"]?.stringValue else { throw DaemonError.invalidRequest("extract_document_text requires name and data") }
             return .object(["text": .string(try await DocumentText.extract(name: name, data: data))])
         case "test_mcp_server": return try await appOp("test_mcp_server", input: input, timeoutMs: 45_000)
+        // ---- Capture ----
+        case "capture_preview_region":
+            guard let webView else { throw DaemonError.serverError("no webview") }
+            let rawX = (input["x"]?.numberValue ?? 0).rounded(); let rawY = (input["y"]?.numberValue ?? 0).rounded()
+            let rawW = (input["width"]?.numberValue ?? 0).rounded(); let rawH = (input["height"]?.numberValue ?? 0).rounded()
+            guard rawW >= 20, rawH >= 20, rawW.isFinite, rawH.isFinite else { throw DaemonError.invalidRequest("预览区域尺寸无效，无法截图") }
+            let rect = NSRect(x: max(0, rawX), y: max(0, rawY), width: min(4096, rawW), height: min(4096, rawH))
+            let snapshotConf = WKSnapshotConfiguration(); snapshotConf.rect = rect
+            let snapshot: NSImage
+            do { snapshot = try await webView.takeSnapshot(configuration: snapshotConf) } catch { throw DaemonError.serverError("未能截取预览画面") }
+            guard snapshot.size.width > 0, snapshot.size.height > 0, let jpeg = SystemTools.jpegData(from: snapshot, maxWidth: 1440, quality: 0.82) else { throw DaemonError.serverError("未能截取预览画面") }
+            return .object([
+                "mimeType": .string("image/jpeg"),
+                "data": .string(jpeg.data.base64EncodedString()),
+                "width": .number(Double(jpeg.width)), "height": .number(Double(jpeg.height)),
+            ])
+        case "system_capture_screen":
+            let webViewSnapshot: (() async -> NSImage?)?
+            if input["target"]?.stringValue == "window", let wv = webView { webViewSnapshot = { try? await wv.takeSnapshot(configuration: nil) } }
+            else { webViewSnapshot = nil }
+            return try await SystemTools.captureScreen(
+                target: input["target"]?.stringValue ?? "screen",
+                savePath: input["savePath"]?.stringValue,
+                webViewCapture: webViewSnapshot
+            )
+
+        // ---- System shell ----
+        case "system_get_active_app": return SystemTools.activeApp()
+        case "system_get_telemetry": return SystemTools.telemetry()
+        case "system_list_ports":
+            var filterPort: Int? = nil
+            if let p = input["port"]?.numberValue, p.isFinite { filterPort = Int(p) }
+            return .array(SystemTools.listPorts(filterPort: filterPort))
+        case "system_kill_port":
+            let port = Int((input["port"]?.numberValue ?? -1).rounded())
+            return try SystemTools.killPort(port)
+        case "system_manage_clipboard":
+            let action = input["action"]?.stringValue ?? ""
+            let text = input["text"]?.stringValue
+            return try await SystemTools.clipboard(action, text: text)
+        case "save_media": return try await SystemTools.saveMedia(input: input)
+
+        // ---- OAuth loopback + app/MCP authorization ----
+        case "listen_oauth_callback":
+            let state = input["state"]?.stringValue ?? ""
+            if state.isEmpty { throw DaemonError.invalidRequest("Missing OAuth state") }
+            try await OAuthLoopback.listen(state: state) { [weak self] hash in
+                self?.push(channel: "aether:oauth-callback", payload: .object(["hash": .string(hash)]))
+            }
+            return .bool(true)
+        case "authorize_app":
+            let started = try await appOp("begin_app_authorization", ["appId": input["appId"] ?? .null], input: input)
+            if let urlStr = started["authorizeUrl"]?.stringValue, let url = URL(string: urlStr), url.scheme == "https" || url.scheme == "http" {
+                _ = await MainActor.run { NSWorkspace.shared.open(url) }
+            }
+            return started
+        case "authorize_mcp_server":
+            let started = try await appOp("authorize_mcp_server", input: input, timeoutMs: 60_000)
+            if started["status"]?.stringValue == "redirect", let urlStr = started["authorizeUrl"]?.stringValue, let url = URL(string: urlStr) {
+                _ = await MainActor.run { NSWorkspace.shared.open(url) }
+            }
+            return started
+        case "connect_remote_app":
+            let started = try await appOp("connect_remote_app", input: input, timeoutMs: 60_000)
+            var result = started.objectValue ?? [:]
+            var opened = false; var openError: String? = nil
+            if result["status"]?.stringValue == "redirect", let urlStr = result["authorizeUrl"]?.stringValue, let url = URL(string: urlStr) {
+                let ok = await MainActor.run { NSWorkspace.shared.open(url) }
+                opened = ok
+                if !ok { openError = "failed to open external URL" }
+            }
+            result["opened"] = .bool(opened)
+            if let openError { result["openError"] = .string(openError) }
+            return .object(result)
+
+        // ---- Island / HUD (Electron parity: island returns false; HUD toggles main window) ----
+        case "show_island_window", "hide_island_window", "toggle_island_window", "set_island_expanded":
+            return .bool(false)
+        case "toggle_hud_window":
+            return await MainActor.run { () -> JSONValue in
+                let window = NSApp.keyWindow ?? NSApp.windows.first
+                guard let window else { return .bool(false) }
+                if window.isVisible { window.orderOut(nil) } else { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+                return .bool(true)
+            }
+
+        // ---- Superagent ----
+        case "superagent_promote_evaluation": return try await appOp("superagent_promote_evaluation", input: input)
+
+
         case "open_file_in_editor":
             guard let filePathArg = input["filePath"]?.stringValue else { throw DaemonError.invalidRequest("open_file_in_editor requires filePath") }
             let home = NSHomeDirectory()

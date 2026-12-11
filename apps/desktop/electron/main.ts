@@ -2051,6 +2051,7 @@ ipcMain.handle("aether:invoke", async (event, channel: string, args?: unknown) =
 		case "list_superagent_tickets": return appOp("list_superagent_tickets");
 		case "list_superagent_evaluations": return appOp("list_superagent_evaluations");
 		case "superagent_review_evaluation": return appOp("superagent_review_evaluation");
+		case "superagent_promote_evaluation": return appOp("superagent_promote_evaluation");
 		case "superagent_manage_input": return appOp("superagent_manage_input");
 		case "superagent_follow_up": return appOp("superagent_follow_up");
 		case "swarm_status": return appOp("swarm_status");
