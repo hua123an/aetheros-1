@@ -12,7 +12,7 @@ import { dataDir, socketPath } from "./paths.js";
 import { daemonLogPath, logDaemonEvent } from "./daemon-log.js";
 import { createWorkspaceWorktree, listWorkspaceWorktrees, mergeWorkspaceWorktree, removeWorkspaceWorktree } from "./workspace-worktree.js";
 import { initializeNodeDatabase, pruneMaintenanceTables, pruneStaleRunArtifacts } from "./database.js";
-import { deleteMcpServer, listMcpServerConfigs, readMcpConfigurationText, saveMcpConfigurationText, setMcpServerEnabled, upsertMcpServer } from "./mcp-config.js";
+import { deleteMcpServer, importPiMcpConfiguration, listMcpServerConfigs, readMcpConfigurationText, saveMcpConfigurationText, setMcpServerEnabled, upsertMcpServer } from "./mcp-config.js";
 import { appAuthorizationStatus, appMcpMount, appOAuthRedirectUri, appRemoteMount, authorizeRemoteApp, beginAppAuthorization, disconnectApp, listAppCatalog, saveAppCredentials, saveAppToken, saveMailboxAccount, setAppMountHandlers, setLegacyAppReader } from "./app-auth.js";
 import { admitGatewayExecution, attachGatewayExecutionMandate, finishGatewayExecution, getGatewayExecution, listGatewayExecutions, recoverInterruptedGatewayExecutions, type GatewayExecution } from "./gateway-execution-ops.js";
 import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, createSecurityApprovalRequest, digestActionArguments, finishSecurityApprovalRequest, listCapabilitySecurityRecords, recoverInterruptedMandates, registerMandateRevocationHandler, revokeCapabilityGrant, updateActionAuthorization } from "./authorization-ops.js";
@@ -2906,6 +2906,13 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 async function main(): Promise<void> {
 	installProviderStreamTrace();
 	await initializeNodeDatabase();
+	try {
+		const mcpImport = await importPiMcpConfiguration();
+		if (mcpImport.imported.length > 0) console.log(`[mcp] adopted ${mcpImport.imported.length} server(s) from agent/mcp.json: ${mcpImport.imported.join(", ")}`);
+		if (mcpImport.diagnostics.length > 0) console.warn(`[mcp] agent/mcp.json: ${mcpImport.diagnostics.join("; ")}`);
+	} catch (error) {
+		console.warn(`[mcp] could not adopt agent/mcp.json: ${error instanceof Error ? error.message : String(error)}`);
+	}
 	initializePersistedTokenBudget();
 	const killSwitchRestored = initializePersistedGlobalKillSwitch();
 	if (killSwitchRestored) console.warn("[safety] persisted global kill switch is enabled; execution remains stopped");
