@@ -340,6 +340,28 @@ final class BridgeRouter: @unchecked Sendable {
             if let openError { result["openError"] = .string(openError) }
             return .object(result)
 
+        // ---- Pet-companion subset implementable without the proactive engine ----
+        case "capture_ambient_screen":
+            // Screen + system audio capture permission on macOS = Screen Recording.
+            if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+            guard let image = SystemTools.captureMainScreen(), let jpeg = SystemTools.jpegData(from: image, maxWidth: 1440, quality: 0.78) else {
+                return .object(["error": .string("未能截取屏幕画面，请在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 AetherOS。"), "permissionDenied": .bool(!CGPreflightScreenCaptureAccess())])
+            }
+            let data = jpeg.data.base64EncodedString()
+            return .object(["mimeType": .string("image/jpeg"), "data": .string(data), "previewUrl": .string("data:image/jpeg;base64,\(data)")])
+        case "read_clipboard_image":
+            let img: NSImage? = await MainActor.run {
+                NSPasteboard.general.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage
+            }
+            guard let img, let jpeg = SystemTools.jpegData(from: img, maxWidth: 1440, quality: 0.8) else { return .null }
+            let data = jpeg.data.base64EncodedString()
+            return .object(["mimeType": .string("image/jpeg"), "data": .string(data), "previewUrl": .string("data:image/jpeg;base64,\(data)")])
+        case "copy_proactive_text":
+            let text = input["text"]?.stringValue ?? ""
+            guard !text.isEmpty else { return .bool(false) }
+            await MainActor.run { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
+            return .bool(true)
+
         // ---- Island / HUD (Electron parity: island returns false; HUD toggles main window) ----
         case "show_island_window", "hide_island_window", "toggle_island_window", "set_island_expanded":
             return .bool(false)
