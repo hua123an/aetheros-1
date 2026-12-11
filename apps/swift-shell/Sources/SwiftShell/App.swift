@@ -1,0 +1,134 @@
+import AppKit
+import SwiftUI
+import WebKit
+
+@main
+struct SwiftShellApp: App {
+    init() {
+        // Ensure `window.aether` injection handler naming matches BridgeJS.
+    }
+
+    var body: some Scene {
+        WindowGroup("AetherOS") {
+            ShellView()
+                .frame(minWidth: 900, minHeight: 600)
+        }
+    }
+}
+
+struct ShellView: View {
+    var body: some View {
+        WebShellView()
+            .ignoresSafeArea()
+    }
+}
+
+final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    let webView: WKWebView
+    let router: BridgeRouter
+
+    override init() {
+        let userContent = WKUserContentController()
+        let config = WKWebViewConfiguration()
+        let script = WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        userContent.addUserScript(script)
+        config.userContentController = userContent
+        let webView = WKWebView(frame: .zero, configuration: config)
+        self.webView = webView
+        self.router = BridgeRouter.shared
+        super.init()
+        userContent.add(self, name: "aetherInvoke")
+        userContent.add(self, name: "aetherEmit")
+        webView.navigationDelegate = self
+    }
+
+    func load() {
+        if ProcessInfo.processInfo.environment["SWIFTSHELL_DEV"] == "1" {
+            webView.load(URLRequest(url: URL(string: "http://127.0.0.1:5180/")!))
+        } else if let urlString = ProcessInfo.processInfo.environment["SWIFTSHELL_URL"], let url = URL(string: urlString) {
+            webView.load(URLRequest(url: url))
+        } else if let index = ShellPaths.webIndex() {
+            webView.loadFileURL(index, allowingReadAccessTo: index.deletingLastPathComponent())
+        } else if let url = URL(string: "http://127.0.0.1:5180/") {
+            webView.load(URLRequest(url: url))
+        }
+        router.attach(webView: webView)
+        Task { await router.boot() }
+    }
+
+    // MARK: WKScriptMessageHandler
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "aetherEmit" {
+            if let body = message.body as? [String: Any], let channel = body["channel"] as? String {
+                let payload = JSONValue.convert(body["payload"] ?? [:])
+                router.emit(channel: channel, payload: payload)
+            }
+            return
+        }
+        guard message.name == "aetherInvoke" else { return }
+        guard let body = message.body as? [String: Any],
+              let id = body["id"] as? String,
+              let channel = body["channel"] as? String else { return }
+        let args = JSONValue.convert(body["args"] ?? [:]).objectValue ?? [:]
+        Task {
+            do {
+                let result = try await router.invoke(channel: channel, args: args)
+                reply(id: id, ok: true, payload: result ?? .null)
+            } catch {
+                reply(id: id, ok: false, payload: .object(["message": .string(error.localizedDescription)]))
+            }
+        }
+    }
+
+    private func reply(id: String, ok: Bool, payload: JSONValue) {
+        let idJS = JSONValue.string(id).serialized()
+        let payloadJS = payload.serialized()
+        let script = "window.__aetherResolve(\(idJS), \(ok ? "true" : "false"), \(payloadJS));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView.evaluateJavaScript(script)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {}
+}
+
+struct WebShellView: NSViewRepresentable {
+    func makeNSView(context: Context) -> WKWebView {
+        context.coordinator.controller.load()
+        return context.coordinator.controller.webView
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        let controller = ShellController()
+    }
+}
+
+enum ShellPaths {
+    /// Find the built web frontend (apps/desktop/dist) walking up from cwd or executable.
+    static func webIndex() -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
+        candidates.append(cwd.appendingPathComponent("apps/desktop/dist/index.html"))
+        candidates.append(cwd.appendingPathComponent("dist/index.html"))
+        candidates.append(cwd.appendingPathComponent("../dist/index.html"))
+        candidates.append(cwd.appendingPathComponent("../../apps/desktop/dist/index.html"))
+        candidates.append(cwd.appendingPathComponent("../../../apps/desktop/dist/index.html"))
+        for c in candidates where fm.fileExists(atPath: c.path) { return c }
+        return nil
+    }
+
+    static var repoRoot: URL? {
+        var dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        for _ in 0..<6 {
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("apps/node-daemon").path) { return dir }
+            dir.deleteLastPathComponent()
+        }
+        return nil
+    }
+}

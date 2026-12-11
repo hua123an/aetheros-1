@@ -1,0 +1,289 @@
+import AppKit
+import WebKit
+
+/// Routes renderer `invoke(channel,args)` calls to the daemon, mirroring
+/// `apps/desktop/electron/main.ts`. Channels not yet ported throw `unsupported`.
+final class BridgeRouter: @unchecked Sendable {
+    static let shared = BridgeRouter()
+
+    private weak var webView: WKWebView?
+    private var booted = false
+
+    // Channels consciously not ported in P0, reported honestly to the caller.
+    static let unsupportedChannels: Set<String> = [
+        "capture_ambient_screen", "capture_preview_region", "read_clipboard_image", "system_capture_screen",
+        "system_get_active_app", "system_get_telemetry", "system_kill_port", "system_list_ports", "system_manage_clipboard",
+        "start_speech_recognition", "stop_speech_recognition",
+        "show_island_window", "hide_island_window", "toggle_island_window", "set_island_expanded",
+        "show_pet_window", "hide_pet_window", "toggle_pet_window", "pet_release_keyboard_focus",
+        "restore_pet_external_focus", "move_pet_window", "show_pet_context_menu", "pet_renderer_ready",
+        "set_pet_mouse_passthrough", "pet_release_keyboard_focus", "copy_proactive_text", "record_proactive_feedback",
+        "execute_proactive_native_action", "set_proactive_enabled", "snooze_proactive", "dismiss_proactive_nudge",
+        "trigger_proactive_now", "get_proactive_status", "get_pet_companion_context", "get_pet_ambient_context",
+        "get_pet_window_state", "set_pet_expanded", "toggle_pet_expanded", "open_main_from_pet", "pet_release_keyboard_focus",
+        "open_macos_privacy_pane", "set_visual_perception_enabled",
+        "toggle_hud_window", "open_file_in_editor", "save_media", "create_video", "generate_image", "get_video",
+        "get_media_capabilities", "extract_document_text", "capture_preview_region",
+        "runtime_check_update", "runtime_download_apply", "runtime_get_info", "runtime_install_local",
+        "runtime_rollback", "runtime_select_zip_file", "restart_daemon", "start_daemon", "stop_daemon",
+        "install_conversation_package", "remove_conversation_package", "import_skill_from_url", "fetch_marketplace_repo",
+        "connect_remote_app", "authorize_app", "authorize_mcp_server", "test_mcp_server", "listen_oauth_callback",
+    ]
+
+    // MARK: - Wiring
+
+    func attach(webView: WKWebView) { self.webView = webView }
+
+    func boot() async {
+        guard !booted else { return }
+        booted = true
+        ConversationStreams.shared.onEvent = { [weak self] channel, payload in
+            self?.push(channel: channel, payload: payload)
+        }
+        _ = ConversationStreams.shared.subscribe(sessionId: "*")
+    }
+
+    func push(channel: String, payload: JSONValue) {
+        let channelJS = JSONValue.string(channel).serialized()
+        let payloadJS = payload.serialized()
+        let script = "window.__aetherEvent(\(channelJS), \(payloadJS));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(script)
+        }
+    }
+
+    func emit(channel: String, payload: JSONValue) {
+        if channel == "aether:emit" { return }
+        if channel == "aether:select-conversation" {
+            push(channel: channel, payload: payload)
+        }
+    }
+
+    // MARK: - Dispatch helpers
+
+    private func sessionId(_ input: [String: JSONValue]) -> String {
+        input["instanceId"]?.stringValue ?? input["sessionId"]?.stringValue ?? ""
+    }
+
+    private func appOp(_ name: String, _ extra: [String: JSONValue] = [:], input: [String: JSONValue] = [:], timeoutMs: Int = 30_000) async throws -> JSONValue {
+        try await DaemonClient.shared.appOp(name, extra, input: input, timeoutMs: timeoutMs)
+    }
+
+    private func rpc(sessionId: String, _ type: String, _ extra: [String: JSONValue] = [:], timeoutMs: Int = 30_000) async throws -> JSONValue {
+        try await DaemonClient.shared.rpc(sessionId: sessionId, type, extra, timeoutMs: timeoutMs)
+    }
+
+    // MARK: - Main invoke
+
+    func invoke(channel: String, args: [String: JSONValue]) async throws -> JSONValue? {
+        let input = args
+        let sid = sessionId(input)
+
+        // ---- P0 pre-switch channels we can serve ----
+        switch channel {
+        case "open_external", "open_external_url":
+            let urlStr = input["url"]?.stringValue ?? ""
+            guard let url = URL(string: urlStr), url.scheme == "https" || url.scheme == "http" || channel == "open_external_url" && urlStr.lowercased().hasPrefix("http") else {
+                throw DaemonError.invalidRequest("unsupported external URL scheme")
+            }
+            guard let httpURL = URL(string: urlStr), httpURL.scheme == "https" || httpURL.scheme == "http" else {
+                throw DaemonError.invalidRequest("只允许打开 http(s) 链接")
+            }
+            _ = await MainActor.run { NSWorkspace.shared.open(httpURL) }
+            return .bool(true)
+        case "focus_main_window", "open_main_from_island", "open_main_from_pet":
+            await MainActor.run { NSApp.activate(ignoringOtherApps: true); NSApp.windows.first?.makeKeyAndOrderFront(nil) }
+            if let target = input["instanceId"]?.stringValue, !target.isEmpty { push(channel: "aether:select-conversation", payload: .string(target)) }
+            return .bool(true)
+        case "select_workspace":
+            return await MainActor.run { () -> JSONValue in
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.canCreateDirectories = true
+                if let defaultPath = input["defaultPath"]?.stringValue, !defaultPath.isEmpty { panel.directoryURL = URL(fileURLWithPath: defaultPath) }
+                let ok = panel.runModal() == .OK
+                guard ok, let url = panel.url else { return .null }
+                return .string(url.path)
+            }
+        case "set_native_theme":
+            let mode = input["mode"]?.stringValue ?? input["theme"]?.stringValue ?? ""
+            await MainActor.run {
+                NSApp.appearance = mode == "dark" ? NSAppearance(named: .darkAqua) : mode == "light" ? NSAppearance(named: .aqua) : nil
+            }
+            return .bool(true)
+        case "notify_task_completed":
+            let content = UNMutableNotificationContent()
+            content.title = input["title"]?.stringValue ?? "AetherOS"
+            content.body = input["message"]?.stringValue ?? input["body"]?.stringValue ?? "任务完成"
+            let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            _ = try? await UNUserNotificationCenter.current().add(req)
+            return .bool(true)
+        default: break
+        }
+
+        // ---- Mechanical appOp channels (173 + simple forwards) ----
+        if let op = mechanicalAppRoutes[channel] {
+            return try await appOp(op, input: input)
+        }
+
+        // ---- Conversation sessions ----
+        switch channel {
+        case "create_conversation":
+            return try await createConversation(input)
+        case "get_conversation":
+            let result = try await appOp("get_conversation", input: input)
+            if !sid.isEmpty, sid != "*" { _ = ConversationStreams.shared.subscribe(sessionId: sid) }
+            return result
+        case "rename_conversation":
+            guard !sid.isEmpty, let name = input["name"]?.stringValue else { throw DaemonError.invalidRequest("rename_conversation requires instanceId and name") }
+            _ = try await DaemonClient.shared.request("rename_session", fields: ["sessionId": .string(sid), "name": .string(name)])
+            return .object(["id": .string(sid), "sessionId": .string(sid), "status": .string("stopped"), "mode": .string("work"), "label": .string(name)])
+        case "fork_conversation":
+            let sourceSessionId = input["sourceInstanceId"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? sid
+            guard !sourceSessionId.isEmpty else { throw DaemonError.invalidRequest("fork_conversation requires sourceInstanceId") }
+            var fields: [String: JSONValue] = ["sourceSessionId": .string(sourceSessionId)]
+            if let upTo = input["upToEntryId"]?.stringValue?.trimmingCharacters(in: .whitespaces), !upTo.isEmpty { fields["upToEntryId"] = .string(upTo) }
+            if input["excludeTarget"]?.boolValue == true { fields["excludeTarget"] = .bool(true) }
+            if let name = input["name"]?.stringValue?.trimmingCharacters(in: .whitespaces), !name.isEmpty { fields["name"] = .string(name) }
+            let forked = try await DaemonClient.shared.request("fork_session", fields: fields)
+            guard let id = forked["sessionId"]?.stringValue, let session = forked["session"]?.objectValue else { throw DaemonError.serverError("Node daemon failed to fork conversation") }
+            return .object([
+                "id": .string(id), "sessionId": .string(id), "status": .string("stopped"),
+                "mode": .string(session["mode"]?.stringValue == "code" ? "code" : "work"),
+                "cwd": session["cwd"] ?? .null, "label": session["name"] ?? .null,
+                "createdAt": session["createdAt"] ?? .null, "lastSeenAt": session["updatedAt"] ?? .null,
+                "copiedEntries": forked["copiedEntries"] ?? .number(0),
+            ])
+        case "set_conversation_workspace":
+            guard !sid.isEmpty, let cwd = input["cwd"]?.stringValue else { throw DaemonError.invalidRequest("set_conversation_workspace requires instanceId and cwd") }
+            _ = try await DaemonClient.shared.request("update_session_workspace", fields: ["sessionId": .string(sid), "cwd": .string(cwd)])
+            return .object(["ok": .bool(true), "cwd": .string(cwd)])
+        case "delete_conversation":
+            guard !sid.isEmpty else { throw DaemonError.invalidRequest("delete_conversation requires instanceId") }
+            ConversationStreams.shared.unsubscribe(sessionId: sid)
+            _ = try await DaemonClient.shared.request("delete_session", fields: ["sessionId": .string(sid)])
+            return .bool(true)
+        case "stop_instance":
+            guard !sid.isEmpty else { throw DaemonError.invalidRequest("stop_instance requires instanceId") }
+            _ = try await DaemonClient.shared.request("stop_session", fields: ["sessionId": .string(sid)])
+            return .bool(true)
+        case "stop_conversation_stream":
+            guard !sid.isEmpty else { throw DaemonError.invalidRequest("stop_conversation_stream requires instanceId") }
+            ConversationStreams.shared.unsubscribe(sessionId: sid)
+            return .bool(true)
+        case "watch_conversation_stream":
+            guard !sid.isEmpty else { throw DaemonError.invalidRequest("watch_conversation_stream requires instanceId") }
+            return .bool(ConversationStreams.shared.subscribe(sessionId: sid))
+        case "watch_conversation":
+            guard !sid.isEmpty else { throw DaemonError.invalidRequest("watch_conversation requires instanceId") }
+            return try await appOp("watch_conversation", ["instanceId": .string(sid)], input: input)
+
+        // ---- Messaging ----
+        case "send_message":
+            guard let message = input["message"]?.stringValue else { throw DaemonError.invalidRequest("send_message requires message") }
+            if !sid.isEmpty, sid != "*" { _ = ConversationStreams.shared.subscribe(sessionId: sid) }
+            var extra: [String: JSONValue] = ["message": .string(message)]
+            if let images = input["images"]?.arrayValue { extra["images"] = .array(images) }
+            if let sub = input["submissionId"]?.stringValue { extra["submissionId"] = .string(sub) }
+            if let name = input["sessionName"]?.stringValue?.trimmingCharacters(in: .whitespaces), !name.isEmpty { extra["sessionName"] = .string(name) }
+            if let wb = input["whenBusy"]?.stringValue, wb == "queue" || wb == "steer" { extra["whenBusy"] = .string(wb) }
+            return try await rpc(sessionId: sid, "prompt", extra)
+        case "retry_last_turn":
+            if !sid.isEmpty { _ = ConversationStreams.shared.subscribe(sessionId: sid) }
+            var extra: [String: JSONValue] = [:]
+            if let sub = input["submissionId"]?.stringValue { extra["submissionId"] = .string(sub) }
+            if let target = input["targetEntryId"]?.stringValue { extra["targetEntryId"] = .string(target) }
+            return try await rpc(sessionId: sid, "retry", extra)
+        case "abort_conversation":
+            var extra: [String: JSONValue] = [:]
+            if let reason = input["reason"]?.stringValue { extra["reason"] = .string(reason) }
+            let result = try await rpc(sessionId: sid, "abort", extra)
+            return .bool(result["aborted"]?.boolValue == true)
+        case "steer_conversation":
+            guard let message = input["message"]?.stringValue else { throw DaemonError.invalidRequest("steer_conversation requires message") }
+            var extra: [String: JSONValue] = ["message": .string(message)]
+            if let images = input["images"]?.arrayValue { extra["images"] = .array(images) }
+            return try await rpc(sessionId: sid, "steer", extra)
+        case "follow_up_conversation":
+            guard let message = input["message"]?.stringValue else { throw DaemonError.invalidRequest("follow_up_conversation requires message") }
+            var extra: [String: JSONValue] = ["message": .string(message)]
+            if let images = input["images"]?.arrayValue { extra["images"] = .array(images) }
+            return try await rpc(sessionId: sid, "follow_up", extra)
+
+        // ---- Tasks / misc shaping ----
+        case "delete_task":
+            let result = try await appOp("delete_task", input: input)
+            return .bool(result["deleted"]?.boolValue == true)
+        case "read_run_log":
+            let result = try await appOp("read_run_log", input: input)
+            return .string(result["text"]?.stringValue ?? "")
+
+        // ---- Timeout-customized pure appOp forwards (not picked up by generated table) ----
+        case "get_snapshot": return try await appOp("get_snapshot", ["includeStopped": .bool(input["includeStopped"]?.boolValue == true)], input: input)
+        case "superagent_submit": return try await appOp("superagent_submit", input: input, timeoutMs: 70_000)
+        case "execute_through_gateway": return try await appOp("execute_through_gateway", input: input, timeoutMs: 70_000)
+        case "execute_action_card": return try await appOp("execute_action_card", input: input, timeoutMs: 11 * 60 * 1000)
+        case "swarm_add": return try await appOp("swarm_add", input: input, timeoutMs: 70_000)
+        case "spawn_subagent":
+            let requestedSecs = input["timeout_secs"]?.numberValue ?? 0
+            let requested = requestedSecs > 0 ? min(Int(requestedSecs * 1000), 60 * 60 * 1000) : 30 * 60 * 1000
+            return try await appOp("spawn_subagent", input: input, timeoutMs: max(1, requested))
+        case "predict_next_message": return try await appOp("predict_next_message", input: input, timeoutMs: 20_000)
+        case "list_pending_approvals": return try await appOp("list_pending_approvals", input: input, timeoutMs: 10_000)
+        case "list_pending_ui_requests": return try await appOp("list_pending_ui_requests", input: input, timeoutMs: 10_000)
+        case "home_digest": return try await appOp("home_digest", input: input, timeoutMs: 40_000)
+        case "home_digest_watch": return try await appOp("home_digest_watch", input: input, timeoutMs: 45_000)
+        case "home_digest_unwatch": return try await appOp("home_digest_unwatch", input: input, timeoutMs: 5_000)
+        case "harness_benchmark_run": return try await appOp("harness_benchmark_run", input: input, timeoutMs: 30 * 60 * 1000)
+        case "harness_evolve_readonly": return try await appOp("harness_evolve_readonly", input: input, timeoutMs: 11 * 60 * 1000)
+        case "harness_official_run": return try await appOp("harness_official_run", input: input, timeoutMs: 3 * 60 * 60 * 1000)
+        case "cloud_set_auth": return try await appOp("cloud_set_auth", input: input, timeoutMs: 180_000)
+        case "cloud_sync_now": return try await appOp("cloud_sync_now", input: input, timeoutMs: 180_000)
+
+        default:
+            throw DaemonError.unsupported("Swift shell P0: invoke channel '\(channel)' not ported yet")
+        }
+    }
+
+    private func createConversation(_ input: [String: JSONValue]) async throws -> JSONValue {
+        let isCodeMode = input["mode"]?.stringValue == "code"
+        let requestedCwd = input["cwd"]?.stringValue?.trimmingCharacters(in: .whitespaces)
+        let cwd: String
+        if isCodeMode {
+            guard let requestedCwd, !requestedCwd.isEmpty else { throw DaemonError.invalidRequest("项目会话必须指定明确的项目目录") }
+            cwd = requestedCwd
+        } else {
+            guard let defaultCwd = try await appOp("default_chat_workspace").stringValue, !defaultCwd.trimmingCharacters(in: .whitespaces).isEmpty else {
+                throw DaemonError.invalidRequest("无法初始化默认对话工作目录")
+            }
+            cwd = defaultCwd
+        }
+        var fields: [String: JSONValue] = [
+            "cwd": .string(cwd),
+            "mode": .string(isCodeMode ? "code" : "chat"),
+        ]
+        if let label = input["label"]?.stringValue { fields["name"] = .string(label) }
+        if let inMemory = input["inMemory"]?.boolValue { fields["inMemory"] = .bool(inMemory) }
+        if input["ephemeral"]?.boolValue == true { fields["ephemeral"] = .bool(true) }
+        let created = try await DaemonClient.shared.request("create_session", fields: fields)
+        guard let id = created["sessionId"]?.stringValue, !id.isEmpty else { throw DaemonError.serverError("Node daemon created a session without an ID") }
+
+        let session: [String: JSONValue]
+        if let returned = created["session"]?.objectValue { session = returned } else if input["ephemeral"]?.boolValue == true || input["pet"]?.boolValue == true { session = [:] } else {
+            let listed = try await DaemonClient.shared.request("list_sessions")
+            let sessions = listed["sessions"]?.arrayValue ?? []
+            guard let match = sessions.first(where: { $0["sessionId"]?.stringValue == id })?.objectValue else { throw DaemonError.serverError("Node daemon did not return the created session") }
+            session = match
+        }
+        return .object([
+            "id": .string(id), "sessionId": .string(id), "status": .string("stopped"),
+            "mode": .string(isCodeMode ? "code" : "work"),
+            "cwd": session["cwd"] ?? .string(cwd),
+            "label": session["name"] ?? .null,
+            "createdAt": session["createdAt"] ?? .null, "lastSeenAt": session["updatedAt"] ?? .null,
+        ])
+    }
+}
+
+import UserNotifications
