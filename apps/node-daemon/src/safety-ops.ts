@@ -13,10 +13,12 @@ import { getDaemonEpoch } from "./database.js";
  * system prompt is ~50k tokens, so a normal day burned the whole pool in three turns and every
  * later prompt failed with "Personal token budget exhausted". The defaults are raised, and the
  * caps can be overridden without a rebuild through `~/.aether/agent/token_budget.json`
- * (`{ "personal": 5000000, "execution": 5000000 }`) or the AETHER_TOKEN_BUDGET_* env vars.
+ * (`{ "personal": 500000000, "execution": 500000000 }`) or the AETHER_TOKEN_BUDGET_* env vars.
+ * A long project easily spends hundreds of millions, so the cap is a runaway guard, not a plan:
+ * the safety kill switch, not the daily number, is what stops a bad run.
  */
-const DEFAULT_PERSONAL_LIMIT = 5_000_000;
-const DEFAULT_EXECUTION_LIMIT = 5_000_000;
+const DEFAULT_PERSONAL_LIMIT = 500_000_000;
+const DEFAULT_EXECUTION_LIMIT = 500_000_000;
 const personalRunReservation = 2_000_000;
 const budgetSettingsPath = join(dataDir, "agent", "token_budget.json");
 let limitCache: { at: number; personal: number; execution: number } | undefined;
