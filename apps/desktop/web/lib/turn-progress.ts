@@ -1,4 +1,4 @@
-import { spinnerLabel, type SpinnerVerbState } from "./spinner-verbs";
+import { SPINNER_VERBS, spinnerLabel, type SpinnerVerbState } from "./spinner-verbs";
 
 export type TurnProgressStage = "submitted" | "starting" | "thinking" | "responding" | "tool" | "reviewing" | "settled" | "error";
 
@@ -387,24 +387,30 @@ export function progressStartedAt(progress: TurnProgress | undefined, workingSin
 	return progress?.startedAt ?? workingSince ?? now;
 }
 
+/** Seconds a decorative verb stays on screen before the next one from its pool. */
+export const TURN_VERB_INTERVAL_SECONDS = 3;
+
+/** Which 187-word pool names the current activity. */
+export function turnVerbState(progress: TurnProgress | undefined): SpinnerVerbState {
+	if (!progress) return "thinking";
+	if (progress.stage === "reviewing") return "review";
+	if (progress.stage === "tool") return verbPoolForTool(progress.toolName);
+	if (progress.stage === "responding") return "responding";
+	if (progress.stage === "error") return "retry";
+	if (progress.stage === "submitted" || progress.stage === "starting") return "connecting";
+	return "thinking";
+}
+
+/**
+ * The rotating decorative verb for the HUD. Deterministic in (seconds, turn), so the word
+ * advances with the visible clock instead of flickering per render; the offset makes a new
+ * turn start on a different word.
+ */
 export function turnVerb(progress: TurnProgress | undefined, seconds: number): string {
-	if (!progress) return "Reasoning";
-	if (progress.stage === "reviewing") return "Reviewing";
-	if (progress.stage === "tool") {
-		const tool = (progress.toolName || "").toLowerCase();
-		if (tool.includes("bash") || tool.includes("terminal") || tool.includes("exec")) return "Executing";
-		if (tool.includes("read") || tool.includes("find") || tool.includes("grep") || tool.includes("search"))
-			return "Investigating";
-		if (tool.includes("edit") || tool.includes("write") || tool.includes("patch")) return "Refactoring";
-		if (tool.includes("subagent")) return "Orchestrating";
-		if (tool.includes("mcp")) return "Interfacing";
-		return "Operating";
-	}
-	if (progress.stage === "responding") return "Formulating";
-	if (seconds >= 12) return "Illuminating";
-	if (seconds >= 6) return "Synthesizing";
-	if (seconds >= 3) return "Analyzing";
-	return "Reasoning";
+	const pool = SPINNER_VERBS[turnVerbState(progress)];
+	const step = Math.floor(Math.max(0, seconds) / TURN_VERB_INTERVAL_SECONDS);
+	const offset = Math.abs(Math.trunc(progress?.startedAt ?? 0)) % pool.length;
+	return pool[(step + offset) % pool.length] ?? "Reasoning";
 }
 
 /**

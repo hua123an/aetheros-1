@@ -300,3 +300,33 @@ describe("HUD elapsed clock", () => {
 		expect(progressStartedAt(undefined, undefined, 5_000)).toBe(5_000);
 	});
 });
+
+describe("rotating HUD verb", () => {
+	it("advances every few seconds and stays in the stage's pool", async () => {
+		const { turnVerb, turnVerbState, TURN_VERB_INTERVAL_SECONDS } = await import("./turn-progress");
+		const { SPINNER_VERBS } = await import("./spinner-verbs");
+		const progress: TurnProgress = { instanceId: "s", stage: "thinking", label: "", startedAt: 0 };
+		const pool = SPINNER_VERBS[turnVerbState(progress)];
+		const seen = new Set<string>();
+		for (let seconds = 0; seconds < pool.length * TURN_VERB_INTERVAL_SECONDS; seconds += TURN_VERB_INTERVAL_SECONDS) {
+			const verb = turnVerb(progress, seconds);
+			expect(pool).toContain(verb);
+			seen.add(verb);
+		}
+		expect(seen.size).toBe(pool.length);
+		// Same input, same word: the ticker is deterministic.
+		expect(turnVerb(progress, 7)).toBe(turnVerb(progress, 7));
+	});
+
+	it("maps stages to their pools and offsets different turns", async () => {
+		const { turnVerb, turnVerbState } = await import("./turn-progress");
+		expect(turnVerbState(undefined)).toBe("thinking");
+		expect(turnVerbState({ instanceId: "s", stage: "tool", label: "", startedAt: 0, toolName: "grep" })).toBe("search");
+		expect(turnVerbState({ instanceId: "s", stage: "tool", label: "", startedAt: 0, toolName: "bash" })).toBe("tool");
+		expect(turnVerbState({ instanceId: "s", stage: "responding", label: "", startedAt: 0 })).toBe("responding");
+		expect(turnVerbState({ instanceId: "s", stage: "error", label: "", startedAt: 0 })).toBe("retry");
+		const a = turnVerb({ instanceId: "a", stage: "thinking", label: "", startedAt: 0 }, 0);
+		const b = turnVerb({ instanceId: "b", stage: "thinking", label: "", startedAt: 1 }, 0);
+		expect(a).not.toBe(b);
+	});
+});
