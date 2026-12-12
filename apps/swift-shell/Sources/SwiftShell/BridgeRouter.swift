@@ -8,6 +8,7 @@ final class BridgeRouter: @unchecked Sendable {
     static let shared = BridgeRouter()
 
     private weak var webView: WKWebView?
+    private weak var petWebView: WKWebView?
     private var booted = false
 
     // Channels consciously not ported in P0, reported honestly to the caller.
@@ -34,6 +35,7 @@ final class BridgeRouter: @unchecked Sendable {
     // MARK: - Wiring
 
     func attach(webView: WKWebView) { self.webView = webView }
+    func attachPet(webView: WKWebView) { self.petWebView = webView }
 
     func boot() async {
         guard !booted else { return }
@@ -52,6 +54,7 @@ final class BridgeRouter: @unchecked Sendable {
         let script = "window.__aetherEvent(\(channelJS), \(payloadJS));"
         DispatchQueue.main.async { [weak self] in
             self?.webView?.evaluateJavaScript(script)
+            self?.petWebView?.evaluateJavaScript(script)
         }
     }
 
@@ -408,7 +411,45 @@ final class BridgeRouter: @unchecked Sendable {
         case "start_speech_recognition", "stop_speech_recognition": return .bool(false)
 
         // `get_pet_window_state`.
-        case "get_pet_window_state": return .bool(false)
+        case "get_pet_window_state": return .bool(PetCompanion.shared.isVisible)
+
+        // ---- Pet companion window + proactive (P0 in-memory; no ambient watcher / preference learner) ----
+        case "show_pet_window": PetCompanion.shared.show(); return .bool(true)
+        case "hide_pet_window": PetCompanion.shared.hide(); return .bool(false)
+        case "toggle_pet_window": PetCompanion.shared.toggle(); return .bool(PetCompanion.shared.isVisible)
+        case "set_pet_expanded":
+            let expanded = input["expanded"]?.boolValue == true
+            return .bool(PetCompanion.shared.setExpanded(expanded, preserveAmbient: input["preserveAmbient"]?.boolValue == true))
+        case "pet_renderer_ready": return .bool(PetCompanion.shared.petRendererReady())
+        case "move_pet_window":
+            let dx = Int((input["dx"]?.numberValue ?? 0).rounded()); let dy = Int((input["dy"]?.numberValue ?? 0).rounded())
+            PetCompanion.shared.moveBy(dx: dx, dy: dy); return .bool(true)
+        case "set_pet_mouse_passthrough": PetCompanion.shared.setMousePassthrough(input["ignore"]?.boolValue == true); return .bool(true)
+        case "pet_release_keyboard_focus": return .bool(PetCompanion.shared.releaseKeyboardFocus())
+        case "restore_pet_external_focus": return .bool(PetCompanion.shared.restoreExternalFocus())
+        case "show_pet_context_menu": PetCompanion.shared.showContextMenu(); return .bool(true)
+        case "get_pet_companion_context": return PetCompanion.shared.getPetCompanionContext()
+        case "get_pet_ambient_context": return await PetCompanion.shared.getPetAmbientContext(refresh: input["refresh"]?.boolValue == true)
+        case "get_proactive_status": return PetCompanion.shared.getProactiveStatus()
+        case "set_proactive_enabled": return PetCompanion.shared.setProactiveEnabled(input["enabled"]?.boolValue == true)
+        case "set_visual_perception_enabled": return PetCompanion.shared.setVisualPerceptionEnabled(input["enabled"]?.boolValue == true)
+        case "snooze_proactive":
+            let minutes = input["minutes"]?.numberValue ?? 30
+            return PetCompanion.shared.snoozeProactive(minutes: minutes)
+        case "dismiss_proactive_nudge":
+            let had = PetCompanion.shared.clearNudge(
+                id: input["id"]?.stringValue, accepted: input["accepted"]?.boolValue == true, autoExpired: input["autoExpired"]?.boolValue == true)
+            return .bool(had)
+        case "record_proactive_feedback":
+            return .bool(PetCompanion.shared.recordProactiveFeedback(
+                triggerKind: input["triggerKind"]?.stringValue,
+                outcome: input["outcome"]?.stringValue == "dismissed" ? "dismissed" : "accepted",
+                urlIntent: input["urlIntent"]?.stringValue, url: input["url"]?.stringValue))
+        case "execute_proactive_native_action":
+            return await PetCompanion.shared.executeProactiveNativeAction(
+                kind: input["kind"]?.stringValue ?? "", url: input["url"]?.stringValue, appName: input["appName"]?.stringValue,
+                bundleId: input["bundleId"]?.stringValue, triggerKind: input["triggerKind"]?.stringValue, nudgeId: input["nudgeId"]?.stringValue)
+        case "trigger_proactive_now": return await PetCompanion.shared.triggerProactiveNow(forceRetryPermissions: input["forceRetryPermissions"]?.boolValue == true)
 
         // ---- Daemon lifecycle ----
         case "start_daemon":

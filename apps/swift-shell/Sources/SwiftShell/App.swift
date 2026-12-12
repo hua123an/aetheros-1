@@ -28,6 +28,7 @@ struct ShellView: View {
 final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     let webView: WKWebView
     let router: BridgeRouter
+    let query: String
     private var webServer: LocalWebServer?
 
     /// `startWebServer`, retained for app lifetime.
@@ -36,7 +37,7 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         do { _ = try server.start(); webServer = server; return server } catch { return nil }
     }
 
-    override init() {
+    init(query: String = "") {
         let userContent = WKUserContentController()
         let config = WKWebViewConfiguration()
         let script = WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
@@ -45,6 +46,7 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         let webView = WKWebView(frame: .zero, configuration: config)
         self.webView = webView
         self.router = BridgeRouter.shared
+        self.query = query
         super.init()
         userContent.add(self, name: "aetherInvoke")
         userContent.add(self, name: "aetherEmit")
@@ -52,23 +54,25 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     }
 
     func load() {
-        if ProcessInfo.processInfo.environment["SWIFTSHELL_DEV"] == "1" {
+        if query.isEmpty, ProcessInfo.processInfo.environment["SWIFTSHELL_DEV"] == "1" {
             webView.load(URLRequest(url: URL(string: "http://127.0.0.1:5180/")!))
-        } else if let urlString = ProcessInfo.processInfo.environment["SWIFTSHELL_URL"], let url = URL(string: urlString) {
+        } else if query.isEmpty, let urlString = ProcessInfo.processInfo.environment["SWIFTSHELL_URL"], let url = URL(string: urlString) {
             webView.load(URLRequest(url: url))
         } else if let index = ShellPaths.webIndex() {
             // WKWebView blocks ES modules on file://; serve the bundle over loopback HTTP.
             let webRoot = index.deletingLastPathComponent()
             if let server = startWebServer(root: webRoot) {
-                webView.load(URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/")!))
+                let base = "http://127.0.0.1:\(server.port)/"
+                let target = query.isEmpty ? base : base + query   // e.g. `?window=pet`
+                webView.load(URLRequest(url: URL(string: target)!))
             } else {
                 webView.loadFileURL(index, allowingReadAccessTo: webRoot)   // fallback
             }
         } else if let url = URL(string: "http://127.0.0.1:5180/") {
             webView.load(URLRequest(url: url))
         }
-        router.attach(webView: webView)
-        Task { await router.boot() }
+        if query.isEmpty { router.attach(webView: webView) }
+        if query.isEmpty { Task { await router.boot() } }
     }
 
     // MARK: WKScriptMessageHandler
