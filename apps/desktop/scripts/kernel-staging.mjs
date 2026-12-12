@@ -25,11 +25,26 @@ export const THIRD_PARTY_RUNTIME_DEPENDENCIES = [
 	"typebox",
 	"ws",
 	"shell-quote",
-	"playwright-core",
 	"undici",
-	"@huggingface/transformers",
 	"zod",
 ];
+
+/**
+ * Capability packages that make up most of the kernel's dependency bytes
+ * (onnxruntime + sharp + transformers ≈ 60 MiB, playwright-core ≈ 23 MiB).
+ *
+ * Both are lazy-loaded at runtime and both degrade honestly when absent: the
+ * browser tool reports that browser support is not installed, and memory search
+ * falls back to lexical matching. They are staged only when
+ * `AETHER_KERNEL_WITH_CAPABILITY_DEPS=1`, so the default kernel stays small.
+ */
+export const OPTIONAL_CAPABILITY_DEPENDENCIES = ["playwright-core", "@huggingface/transformers"];
+
+export function kernelRuntimeDependencies(env = process.env) {
+	return env.AETHER_KERNEL_WITH_CAPABILITY_DEPS === "1"
+		? [...THIRD_PARTY_RUNTIME_DEPENDENCIES, ...OPTIONAL_CAPABILITY_DEPENDENCIES]
+		: [...THIRD_PARTY_RUNTIME_DEPENDENCIES];
+}
 
 /**
  * What the staged runtime does not need.
@@ -80,7 +95,7 @@ export async function packageRoot(name, fromDirectory) {
 	throw new Error(`Cannot locate installed package ${name} from ${fromDirectory}`);
 }
 
-async function collectResolvedThirdPartyGraph(desktopDir, dependencies = THIRD_PARTY_RUNTIME_DEPENDENCIES) {
+async function collectResolvedThirdPartyGraph(desktopDir, dependencies = kernelRuntimeDependencies()) {
 	const resolvedMap = new Map();
 
 	async function visit(name, fromDirectory) {

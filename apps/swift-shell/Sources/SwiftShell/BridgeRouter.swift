@@ -29,6 +29,11 @@ final class BridgeRouter: @unchecked Sendable {
         // `daemonReady` in Electron main; reuse a reachable daemon or start the bundled kernel.
         let ready = await DaemonSupervisor.shared.ensureRunning()
         publishDaemonStatus(ready ? "connected" : "disconnected")
+        // Debug hook: open the pet companion on launch so its geometry can be inspected
+        // (CGWindowList) without clicking through the UI.
+        if ProcessInfo.processInfo.environment["SWIFTSHELL_OPEN_PET"] == "1" {
+            PetCompanion.shared.show()
+        }
         _ = ConversationStreams.shared.subscribe(sessionId: "*")
     }
 

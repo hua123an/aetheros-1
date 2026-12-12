@@ -105,7 +105,10 @@ async function loadEncoder(allowDownload: boolean): Promise<TextEncoder> {
 		throw new Error(`Local embedding model not cached at ${modelDir}`);
 	}
 	onnxRuntimeLoaded = true;
-	const { pipeline } = await import("@huggingface/transformers");
+	// Optional capability dependency: the kernel may ship without transformers/onnxruntime.
+	const { pipeline } = await import("@huggingface/transformers").catch(() => {
+		throw new Error("Local embeddings are not installed in this kernel (@huggingface/transformers was excluded to save ~60 MiB); callers fall back to lexical matching.");
+	});
 	if (allowDownload) {
 		await mkdir(join(modelDir, "onnx"), { recursive: true });
 		const proxyUrl = process.env.https_proxy ?? process.env.HTTPS_PROXY ?? systemProxy();
