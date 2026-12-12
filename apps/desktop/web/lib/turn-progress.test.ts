@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { SPINNER_VERBS } from "./spinner-verbs";
 import { awaitingFirstTokenLabel, awaitingFirstTokenMs, initialTurnProgress, isDuplicateTurnSettlement, reconcileStaleTurnStreak, reduceTurnProgress, shouldDismissInterruptedStreamError, terminalTurnNotice, toolLabel, type TurnProgress } from "./turn-progress";
+
+/** Verbs rotate, so tests assert the pool a label came from, not an exact word. */
+function fromPool(label: string | undefined, pool: readonly string[]): boolean {
+	return pool.some((word) => (label ?? "").includes(word));
+}
 
 describe("turn progress", () => {
 	it("keeps interrupted and failed turn reasons available after progress settles", () => {
@@ -37,7 +43,8 @@ describe("turn progress", () => {
 			},
 			40,
 		);
-		expect(progress).toMatchObject({ stage: "responding", label: "正在组织回复…" });
+		expect(progress?.stage).toBe("responding");
+		expect(fromPool(progress?.label, SPINNER_VERBS.responding)).toBe(true);
 	});
 
 	it("shows when a long conversation is being compacted before the model starts", () => {
@@ -45,7 +52,8 @@ describe("turn progress", () => {
 			instanceId: "one",
 			type: "compaction_started",
 		});
-		expect(progress).toMatchObject({ stage: "starting", label: "正在整理对话上下文…" });
+		expect(progress?.stage).toBe("starting");
+		expect(fromPool(progress?.label, SPINNER_VERBS.compacting)).toBe(true);
 	});
 
 	it("labels common tools and clears on settle", () => {
@@ -54,7 +62,9 @@ describe("turn progress", () => {
 			type: "tool_execution_start",
 			toolName: "apply_patch",
 		});
-		expect(progress).toMatchObject({ stage: "tool", label: "应用补丁" });
+		expect(progress?.stage).toBe("tool");
+		expect(fromPool(progress?.label, SPINNER_VERBS.tool)).toBe(true);
+		expect(progress?.label).toContain("· apply_patch");
 		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled" })).toBeUndefined();
 	});
 
@@ -71,7 +81,9 @@ describe("turn progress", () => {
 			type: "stream_error",
 			error: "The runtime requested additional permissions",
 		});
-		expect(progress).toMatchObject({ stage: "error", label: "执行遇到问题，正在收尾…" });
+		expect(progress?.stage).toBe("error");
+		expect(progress?.label).toMatch(/^⚠️ /);
+		expect(fromPool(progress?.label, SPINNER_VERBS.retry)).toBe(true);
 		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled" })).toBeUndefined();
 	});
 
@@ -80,7 +92,9 @@ describe("turn progress", () => {
 			instanceId: "one",
 			type: "stream_closed",
 		});
-		expect(progress).toMatchObject({ stage: "error", label: "连接中断，正在恢复执行状态…" });
+		expect(progress?.stage).toBe("error");
+		expect(progress?.label).toMatch(/^⚠️ reconnecting · /);
+		expect(fromPool(progress?.label, SPINNER_VERBS.waiting)).toBe(true);
 		expect(reduceTurnProgress(progress, { instanceId: "one", type: "turn_end", status: "interrupted" })).toBeUndefined();
 	});
 
@@ -101,15 +115,16 @@ describe("turn progress", () => {
 	it("provides contextual progress labels across multi-step tool execution", () => {
 		let progress: TurnProgress | undefined = initialTurnProgress("test", 100);
 		progress = reduceTurnProgress(progress, { instanceId: "test", type: "turn_start" }, 110);
-		expect(progress?.label).toBe("正在思考…");
+		expect(fromPool(progress?.label, SPINNER_VERBS.thinking)).toBe(true);
 
 		// Tool 1 starts (bash)
 		progress = reduceTurnProgress(progress, { instanceId: "test", type: "tool_execution_start", toolName: "bash" }, 120);
-		expect(progress?.label).toBe("运行命令");
+		expect(fromPool(progress?.label, SPINNER_VERBS.tool)).toBe(true);
+		expect(progress?.label).toContain("· bash");
 
 		// Tool 1 ends
 		progress = reduceTurnProgress(progress, { instanceId: "test", type: "tool_execution_end" }, 130);
-		expect(progress?.label).toBe("已完成运行命令，分析结果中…");
+		expect(fromPool(progress?.label, SPINNER_VERBS.thinking)).toBe(true);
 
 		// Model thinks about tool 1 results
 		progress = reduceTurnProgress(progress, {
@@ -117,7 +132,7 @@ describe("turn progress", () => {
 			type: "message_update",
 			assistantMessageEvent: { type: "thinking_delta" },
 		}, 140);
-		expect(progress?.label).toBe("结合执行结果深入思考中…");
+		expect(fromPool(progress?.label, SPINNER_VERBS.thinking)).toBe(true);
 
 		// Prepares next tool
 		progress = reduceTurnProgress(progress, {
@@ -125,7 +140,7 @@ describe("turn progress", () => {
 			type: "message_update",
 			assistantMessageEvent: { type: "toolcall_delta" },
 		}, 150);
-		expect(progress?.label).toBe("正在准备下一步操作…");
+		expect(fromPool(progress?.label, SPINNER_VERBS.tool)).toBe(true);
 
 		// Intermediate Pi turn_end closes one tool round, not the overall run.
 		progress = reduceTurnProgress(progress, { instanceId: "test", type: "turn_end" }, 155);
@@ -133,13 +148,17 @@ describe("turn progress", () => {
 
 		// Next model step increments step count and preserves accumulated toolCount.
 		progress = reduceTurnProgress(progress, { instanceId: "test", type: "turn_start" }, 160);
-		expect(progress).toMatchObject({ stage: "thinking", step: 2, toolCount: 1, label: "第 2 步思考与规划中…" });
+		expect(progress).toMatchObject({ stage: "thinking", step: 2, toolCount: 1 });
+		expect(progress?.label).toMatch(/^Step 2 · /);
+		expect(fromPool(progress?.label, SPINNER_VERBS.thinking)).toBe(true);
 
 		// Post-LLM wrap-up and final settlement.
 		progress = reduceTurnProgress(progress, { instanceId: "test", type: "agent_end" }, 170);
-		expect(progress).toMatchObject({ stage: "responding", label: "正在整理结果并收尾…" });
+		expect(progress?.stage).toBe("responding");
+		expect(fromPool(progress?.label, SPINNER_VERBS.finishing)).toBe(true);
 		progress = reduceTurnProgress(progress, { instanceId: "test", type: "pi_turn_complete" }, 180);
-		expect(progress).toMatchObject({ stage: "responding", label: "回复已完成，正在同步状态…" });
+		expect(progress?.stage).toBe("responding");
+		expect(fromPool(progress?.label, SPINNER_VERBS.celebrating)).toBe(true);
 		expect(reduceTurnProgress(progress, { instanceId: "test", type: "agent_settled" }, 190)).toBeUndefined();
 	});
 
@@ -149,7 +168,9 @@ describe("turn progress", () => {
 			type: "pi_error",
 			message: "provider error",
 		}, 200);
-		expect(progress).toMatchObject({ stage: "error", label: "执行遇到问题，正在收尾…" });
+		expect(progress?.stage).toBe("error");
+		expect(progress?.label).toMatch(/^⚠️ /);
+		expect(fromPool(progress?.label, SPINNER_VERBS.retry)).toBe(true);
 		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled", status: "failed" }, 300)).toBeUndefined();
 	});
 

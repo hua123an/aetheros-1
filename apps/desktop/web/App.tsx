@@ -1,9 +1,10 @@
-import { lazy, Suspense, type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type ReactNode, startTransition, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { desktopApi, type ConversationWatchSnapshot } from "./api";
 import { setAgentOSLiveSession, setAgentOSRuntimeSnapshot } from "./lib/agent-os";
 import { useGitStatus } from "./lib/use-git-status";
 import { desktopCapabilities } from "./lib/platform";
 import { beginConversationRead, claimConversationResync, isLatestConversationRead } from "./lib/conversation-read-version";
+import { initialSessionState, selectRunningTools, selectSettledTools, sessionReducer, type ProviderRetry, type SessionAction } from "./lib/session-state";
 import {
 	appendStreamingMessageTextDelta,
 	createEmptyConversationSnapshot,
@@ -17,7 +18,7 @@ import { formatAgentError } from "./lib/agent-error";
 import { shouldDismissInterruptedStreamError, terminalTurnNotice } from "./lib/turn-progress";
 import { reusableSubmissionId, type AmbiguousSendRetry } from "./lib/ambiguous-send-retry";
 import { SendStopGate } from "./lib/send-stop-gate";
-import { SETTLED_TOOL_TTL_MS, type SettledTool } from "./lib/tool-timeline";
+import { type SettledTool } from "./lib/tool-timeline";
 import { ArrowLeft, Bell, RefreshCw, X } from "./components/icons.tsx";
 import { ReferenceWorkspacePreview } from "./components/surfaces/workspace/workspace-preview";
 import type { AppMode } from "./components/surfaces/workspace/mode-tab-bar";
@@ -149,7 +150,28 @@ import type {
 } from "./types";
 
 export function App() {
-	const [jevConfirmations, setJevConfirmations] = useState<JevConfirmationRequest[]>([]);
+	// One reducer owns every event-derived live value (tools, approvals, notices, retry,
+	// turn progress, meta). Components read the store; nothing keeps a second copy.
+	const [sessionState, dispatchSession] = useReducer(sessionReducer, undefined, () => initialSessionState());
+	const sessionStateRef = useRef(sessionState);
+	useEffect(() => { sessionStateRef.current = sessionState; }, [sessionState]);
+	/** Reduce synchronously so updater-style setters never read a stale value in the same tick. */
+	const applySession = useCallback((action: SessionAction): void => {
+		sessionStateRef.current = sessionReducer(sessionStateRef.current, action);
+		dispatchSession(action);
+	}, []);
+	function resolveUpdater<T>(next: T | ((previous: T) => T), previous: T): T {
+		return typeof next === "function" ? (next as (value: T) => T)(previous) : next;
+	}
+	const jevConfirmations = sessionState.approvals;
+	const setJevConfirmations = useCallback((next: JevConfirmationRequest[] | ((previous: JevConfirmationRequest[]) => JevConfirmationRequest[])) => {
+		const value = resolveUpdater(next, sessionStateRef.current.approvals);
+		if (value.length === 0) {
+			for (const request of sessionStateRef.current.approvals) applySession({ type: "approval-resolve", requestId: request.requestId });
+			return;
+		}
+		applySession({ type: "approval-merge", requests: value });
+	}, [applySession]);
 	const [respondingJevConfirmation, setRespondingJevConfirmation] = useState<string>();
 	const [setup, setSetup] = useState<{
 		checked: boolean;
@@ -195,15 +217,14 @@ export function App() {
 		[],
 	);
 	const [respondingConversationUiRequestId, setRespondingConversationUiRequestId] = useState<string>();
-	const [extensionNotice, setExtensionNotice] = useState<ExtensionNotice>();
-	const [providerRetry, setProviderRetry] = useState<{
-		instanceId: string;
-		status: number;
-		attempt: number;
-		retryAfterSec?: number;
-		retryUntil?: number;
-		message: string;
-	}>();
+	const extensionNotice = sessionState.extensionNotice;
+	const setExtensionNotice = useCallback((next: ExtensionNotice | undefined | ((previous: ExtensionNotice | undefined) => ExtensionNotice | undefined)) => {
+		applySession({ type: "notice-set", notice: resolveUpdater(next, sessionStateRef.current.extensionNotice) });
+	}, [applySession]);
+	const providerRetry = sessionState.providerRetry;
+	const setProviderRetry = useCallback((next: ProviderRetry | undefined | ((previous: ProviderRetry | undefined) => ProviderRetry | undefined)) => {
+		applySession({ type: "provider-retry-set", retry: resolveUpdater(next, sessionStateRef.current.providerRetry) });
+	}, [applySession]);
 	const [retryNowMs, setRetryNowMs] = useState(() => Date.now());
 	const reportedDiagnosticsRef = useRef<Set<string>>(new Set());
 	useEffect(() => {
@@ -222,7 +243,10 @@ export function App() {
 		return () => clearTimeout(timer);
 	}, [extensionNotice]);
 	/** info notify (e.g. TPS) shown under the latest assistant reply, not the top bar */
-	const [turnMeta, setTurnMeta] = useState<{ instanceId: string; message: string }>();
+	const turnMeta = sessionState.turnMeta;
+	const setTurnMeta = useCallback((next: { instanceId: string; message: string } | undefined | ((previous: { instanceId: string; message: string } | undefined) => { instanceId: string; message: string } | undefined)) => {
+		applySession({ type: "turn-meta", meta: resolveUpdater(next, sessionStateRef.current.turnMeta) });
+	}, [applySession]);
 	const [composerDraftRequest, setComposerDraftRequest] = useState<{ id: string; text: string; images?: string[] }>();
 	const [selectedInstanceId, setSelectedInstanceId] = useState<string | undefined>(() => {
 		if (typeof window === "undefined") return undefined;
@@ -270,7 +294,10 @@ export function App() {
 	const queuedFollowUpsRef = useRef(queuedFollowUps);
 	const queuedFollowUpRevisionsRef = useRef<Record<string, number>>({});
 	const queuedFollowUpSyncsRef = useRef<Record<string, number>>({});
-	const [turnProgress, setTurnProgress] = useState<TurnProgress>();
+	const turnProgress = sessionState.turn;
+	const setTurnProgress = useCallback((next: TurnProgress | undefined | ((previous: TurnProgress | undefined) => TurnProgress | undefined)) => {
+		applySession({ type: "turn-set", turn: resolveUpdater(next, sessionStateRef.current.turn) });
+	}, [applySession]);
 	const [showCreateTask, setShowCreateTask] = useState(false);
 	const [taskPrefill, setTaskPrefill] = useState<{ title?: string; prompt?: string; goalId?: string }>({});
 	const [renamingConversation, setRenamingConversation] = useState<AgentInstance>();
@@ -284,12 +311,20 @@ export function App() {
 	const logRequestId = useRef(0);
 	const [workspaceMemory, setWorkspaceMemory] = useState<string[]>([]);
 	const [workspaceSummary, setWorkspaceSummary] = useState<WorkspaceSummary>();
-	const [runningTools, setRunningTools] = useState<RunningTool[]>([]);
-	// Tools that ended but whose result message has not arrived yet. They stay
-	// on screen briefly so the thread does not collapse in the gap between
-	// `tool_execution_end` and the `toolResult` message that follows it.
-	const [settledTools, setSettledTools] = useState<SettledTool[]>([]);
-	const [toolDurations, setToolDurations] = useState<Record<string, number>>({});
+	// Tools that ended but whose result message has not arrived yet stay settled
+	// briefly so the thread does not collapse between `tool_execution_end` and
+	// the `toolResult` message that follows it.
+	const runningTools = useMemo(() => selectRunningTools(sessionState), [sessionState]);
+	const settledTools = useMemo(() => selectSettledTools(sessionState), [sessionState]);
+	const toolDurations = sessionState.toolDurations;
+	const setSettledTools = useCallback((next: SettledTool[] | ((previous: SettledTool[]) => SettledTool[])) => {
+		const value = resolveUpdater(next, selectSettledTools(sessionStateRef.current));
+		if (value.length === 0) { applySession({ type: "clear-settled" }); return; }
+		// Rebuild the settled set from the caller's array (filters are the only other use).
+		for (const id of Object.keys(sessionStateRef.current.settled)) {
+			if (!value.some((tool) => tool.toolCallId === id)) applySession({ type: "settled-drop", toolCallId: id });
+		}
+	}, [applySession]);
 	const [visionFallback, setVisionFallback] = useState<VisionFallbackConfig>();
 	const [workspaceIntelligenceRuns, setWorkspaceIntelligenceRuns] = useState<string[]>([]);
 	const [intelligenceDetail, setIntelligenceDetail] = useState<string>("");
@@ -424,9 +459,9 @@ export function App() {
 			return;
 		}
 		runningToolsInstanceIdRef.current = undefined;
-		setRunningTools([]);
-		setSettledTools([]);
-	}, []);
+		applySession({ type: "tools-clear" });
+		applySession({ type: "clear-settled" });
+	}, [applySession]);
 	/**
 	 * Drop every local "this turn is running" marker for one instance. The daemon
 	 * owns the authoritative run state, so both the settlement event and the
@@ -961,7 +996,7 @@ export function App() {
 							}];
 						});
 						runningToolsInstanceIdRef.current = resumedTools.length > 0 ? sessionId : undefined;
-						setRunningTools(resumedTools);
+						applySession({ type: "tools-resumed", tools: resumedTools });
 						if (typeof snapshot.running === "boolean") {
 							setStreamingInstances((previous) => {
 								const updated = new Set(previous);
@@ -1515,43 +1550,19 @@ export function App() {
 				if (!toolCallId || !toolName || selectedInstanceIdRef.current !== payload.instanceId) return;
 				runningToolsInstanceIdRef.current = payload.instanceId;
 				const now = Date.now();
-				setRunningTools((current) => {
-					const existingTool = current.find((tool) => tool.toolCallId === toolCallId);
-					const next: RunningTool = {
-						toolCallId,
-						toolName,
-						status: eventType === "tool_execution_update" ? "updating" : "running",
-						args: (payload.event as { args?: unknown }).args,
-						partialResult: (payload.event as { partialResult?: unknown }).partialResult,
-						startedAt: existingTool?.startedAt ?? now,
-						updatedAt: now,
-					};
-					const existing = current.findIndex((tool) => tool.toolCallId === toolCallId);
-					if (existing === -1) return [...current, next];
-					return current.map((tool, index) => (index === existing ? next : tool));
-				});
+				if (eventType === "tool_execution_update") {
+					applySession({ type: "tool-update", toolCallId, toolName, args: (payload.event as { args?: unknown }).args, partialResult: (payload.event as { partialResult?: unknown }).partialResult, now });
+				} else {
+					applySession({ type: "tool-start", toolCallId, toolName, args: (payload.event as { args?: unknown }).args, now });
+				}
 				return;
 			}
 			if (eventType === "tool_execution_end") {
 				const toolCallId = typeof payload.event.toolCallId === "string" ? payload.event.toolCallId : undefined;
 				if (toolCallId && selectedInstanceIdRef.current === payload.instanceId) {
-					const now = Date.now();
-					setRunningTools((current) => {
-						const existing = current.find((tool) => tool.toolCallId === toolCallId);
-						if (existing) {
-							const duration = Math.max(1, now - existing.startedAt);
-							setToolDurations((prev) => ({ ...prev, [toolCallId]: duration }));
-							// Keep the card on screen until its result message
-							// arrives. Removing it here emptied that space and
-							// collapsed the thread, which the scroll owner read
-							// as the user scrolling up.
-							setSettledTools((prev) => [
-								...prev.filter((tool) => tool.toolCallId !== toolCallId),
-								{ ...existing, status: "completed", completedAt: now, settledAt: now },
-							]);
-						}
-						return current.filter((tool) => tool.toolCallId !== toolCallId);
-					});
+					// Keep the card on screen until its result message arrives: settling
+					// bridges the gap and the thread does not collapse under the user.
+					applySession({ type: "tool-end", toolCallId, now: Date.now() });
 				}
 				return;
 			}
@@ -1779,11 +1790,7 @@ export function App() {
 	useEffect(() => {
 		if (settledTools.length === 0) return;
 		const interval = setInterval(() => {
-			const now = Date.now();
-			setSettledTools((current) => {
-				const active = current.filter((tool) => now - tool.settledAt < SETTLED_TOOL_TTL_MS);
-				return active.length === current.length ? current : active;
-			});
+			applySession({ type: "settle-expired", now: Date.now() });
 		}, 500);
 		return () => clearInterval(interval);
 	}, [settledTools.length]);
