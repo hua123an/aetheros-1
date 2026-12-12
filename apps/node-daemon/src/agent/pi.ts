@@ -818,8 +818,22 @@ export function createRuntimeContextRefreshExtension(
 	};
 }
 
-function buildActiveToolSections(selectedTools: Iterable<string>, options?: { allowAutoSwarm?: boolean }): { capabilities: string; webTools?: string; richUi?: string } {
+export function buildActiveToolSections(selectedTools: Iterable<string>, options?: { allowAutoSwarm?: boolean; lean?: boolean }): { capabilities: string; webTools?: string; richUi?: string } {
 	const active = new Set(selectedTools);
+	if (options?.lean) {
+		// Lean mode: only what changes how the model calls tools, not what each tool is for.
+		// Full descriptions live in the tool schemas that are actually declared.
+		const capabilities = [
+			active.has("ask_user") ? "ask_user renders an inline choice/confirmation/input card; use it for key tradeoffs or before consequential actions." : "",
+			active.has("bash") ? "bash runs terminal commands through AetherOS authorization. Prefer targeted commands; if one times out, narrow it or pass an explicit larger timeout." : "",
+			active.has("read") || active.has("grep") || active.has("bash") ? "Batch independent tool calls in one response. Never batch a write with a read that must observe its result." : "",
+			active.has("tool_search") ? "Specialized tools are deferred to keep context small: call tool_search(query) and the tool becomes callable on the very next step." : "",
+			active.has("read") ? "workspace_* tools are scoped to the project; use read or bash for global files and skills." : "",
+		].filter(Boolean).join("\n");
+		const webTools = active.has("web_search") && active.has("web_fetch") ? "web_search and web_fetch reach the live public web when current online information is needed." : undefined;
+		const richUi = active.has("ask_user") ? "Rich blocks render inline (keep replies short): ```aether-widget, ```mermaid, ```html, ```svg, GFM tables, `- [ ]` checklists." : undefined;
+		return { capabilities, webTools, richUi };
+	}
 	const capabilities = [
 		active.has("ask_user") ? "ask_user renders an inline interactive choice/confirmation/input card right inside the chat stream and waits for the user's decision. Use it when clarifying key tradeoffs, letting the user pick between options, or confirming a consequential plan before executing." : "",
 		active.has("browser") ? "browser opens interactive webpages, reads content, clicks, fills forms and captures screenshots." : "",
@@ -848,7 +862,7 @@ function buildActiveToolSections(selectedTools: Iterable<string>, options?: { al
 }
 
 /** Keep restored conversations informed when their tool set changes between turns, including continue/retry turns. */
-export function createActiveToolContextExtension(fallbackActiveTools?: readonly string[], options?: { allowAutoSwarm?: boolean }): ExtensionFactory {
+export function createActiveToolContextExtension(fallbackActiveTools?: readonly string[], options?: { allowAutoSwarm?: boolean; lean?: boolean }): ExtensionFactory {
 	return (pi) => {
 		pi.on("before_agent_start", (event) => {
 			const { capabilities, webTools, richUi } = buildActiveToolSections(event.systemPromptOptions.selectedTools ?? [], options);
@@ -866,6 +880,11 @@ export function createActiveToolContextExtension(fallbackActiveTools?: readonly 
 			const activeTools = typeof pi.getActiveTools === "function" ? pi.getActiveTools() : (fallbackActiveTools ?? []);
 			const { capabilities, webTools, richUi } = buildActiveToolSections(activeTools, options);
 			let content = systemMessage.content;
+			if (options?.lean) {
+				// The SDK renders <docs> unconditionally; lean keeps the prompt minimal and the
+				// paths remain discoverable through the tool descriptions when actually needed.
+				content = content.replace(/\n*<docs>[\s\S]*?<\/docs>/g, "");
+			}
 			if (capabilities && !content.includes("<aether_capabilities>")) {
 				content = `${content}\n\n<aether_capabilities>\n${capabilities}\n</aether_capabilities>`;
 			}
@@ -1328,7 +1347,7 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 		});
 		const persona = buildPersonaSection(userProfile);
 		const extensionFactories: ExtensionFactory[] = [
-			createActiveToolContextExtension(toolSearchPlan.activeToolNames, { allowAutoSwarm: executionSource !== "swarm_worker" }),
+			createActiveToolContextExtension(toolSearchPlan.activeToolNames, { allowAutoSwarm: executionSource !== "swarm_worker", lean: leanContext }),
 			...(leanContext ? [] : [createPersonaContextExtension(persona)]),
 			...(toolSearchPlan.enableToolSearch ? [createToolSearchExtension()] : []),
 			createProviderResponseTelemetryExtension(() => activeTurnCtx.onProviderStatus, { dynamic: true }),
@@ -1345,12 +1364,19 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 						Buffer.byteLength(typeof value === "string" ? value : JSON.stringify(value ?? ""), "utf8"),
 					]));
 					reportContextBudget({ sessionId: uiSessionId, tools: toolBudget, systemSections });
+					if (leanContext) {
+						// Lean mode trades the eager skill catalog for context: skills stay installed and
+						// readable on disk, they are just not listed until the model looks for them.
+						event.systemPromptOptions.skills?.splice(0);
+						return;
+					}
 					if (!event.systemPromptOptions.skills?.length) return;
 					const budget = skillCatalogBudget(context.model?.provider, context.model?.id);
 					const catalog = compactSkillCatalog(event.systemPromptOptions.skills, budget);
 					if (catalog) event.systemPromptOptions.sections.skills = catalog;
 				});
 				pi.on("context_with_system", (event, context) => {
+					if (leanContext) return;
 					const skills = resourceLoader.getSkills().skills;
 					if (!skills.length) return;
 					const budget = skillCatalogBudget(context.model?.provider, context.model?.id);
