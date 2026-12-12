@@ -49,6 +49,8 @@ final class PetCompanion: NSObject, @unchecked Sendable {
         panel.backgroundColor = .clear
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        // Electron starts the pet click-through and lets the renderer toggle it.
+        panel.ignoresMouseEvents = true
         panel.contentView = controller.webView
 
         // Position bottom-right-ish.

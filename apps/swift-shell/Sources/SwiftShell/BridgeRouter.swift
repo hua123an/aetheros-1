@@ -27,7 +27,8 @@ final class BridgeRouter: @unchecked Sendable {
             self?.push(channel: channel, payload: payload)
         }
         // `daemonReady` in Electron main; reuse a reachable daemon or start the bundled kernel.
-        _ = await DaemonSupervisor.shared.start()
+        let ready = await DaemonSupervisor.shared.ensureRunning()
+        publishDaemonStatus(ready ? "connected" : "disconnected")
         _ = ConversationStreams.shared.subscribe(sessionId: "*")
     }
 
@@ -54,12 +55,35 @@ final class BridgeRouter: @unchecked Sendable {
         input["instanceId"]?.stringValue ?? input["sessionId"]?.stringValue ?? ""
     }
 
+    /// Retry once after bringing the daemon back: the kernel can die with the desktop
+    /// that spawned it, and every per-request socket then fails with ENOENT until one
+    /// caller restarts it.
+    private func withDaemonRecovery<T>(_ body: () async throws -> T) async throws -> T {
+        do { return try await body() }
+        catch let error as DaemonError {
+            switch error {
+            case .connectFailed, .closedBeforeResponse, .timeout:
+                if await DaemonSupervisor.shared.ensureRunning() {
+                    publishDaemonStatus("connected")
+                    return try await body()
+                }
+                publishDaemonStatus("disconnected")
+                throw error
+            default: throw error
+            }
+        }
+    }
+
+    func publishDaemonStatus(_ status: String) {
+        push(channel: "aether:daemon-status", payload: .string(status))
+    }
+
     private func appOp(_ name: String, _ extra: [String: JSONValue] = [:], input: [String: JSONValue] = [:], timeoutMs: Int = 30_000) async throws -> JSONValue {
-        try await DaemonClient.shared.appOp(name, extra, input: input, timeoutMs: timeoutMs)
+        try await withDaemonRecovery { try await DaemonClient.shared.appOp(name, extra, input: input, timeoutMs: timeoutMs) }
     }
 
     private func rpc(sessionId: String, _ type: String, _ extra: [String: JSONValue] = [:], timeoutMs: Int = 30_000) async throws -> JSONValue {
-        try await DaemonClient.shared.rpc(sessionId: sessionId, type, extra, timeoutMs: timeoutMs)
+        try await withDaemonRecovery { try await DaemonClient.shared.rpc(sessionId: sessionId, type, extra, timeoutMs: timeoutMs) }
     }
 
     // MARK: - Main invoke
@@ -100,6 +124,8 @@ final class BridgeRouter: @unchecked Sendable {
             await MainActor.run {
                 NSApp.appearance = mode == "dark" ? NSAppearance(named: .darkAqua) : mode == "light" ? NSAppearance(named: .aqua) : nil
             }
+            let effective = await MainActor.run { NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? "dark" : "light" }
+            push(channel: "aether:theme-sync", payload: .string(effective))
             return .bool(true)
         case "notify_task_completed":
             let content = UNMutableNotificationContent()

@@ -13,8 +13,41 @@ struct SwiftShellApp: App {
     var body: some Scene {
         WindowGroup("AetherOS") {
             ShellView()
-                .frame(minWidth: 900, minHeight: 600)
+                .frame(minWidth: 900, minHeight: 640)
+                .background(WindowConfigurator())
         }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1440, height: 960)
+        .commands {
+            // The web UI owns navigation; drop the stock New Window command.
+            CommandGroup(replacing: .newItem) {}
+        }
+    }
+}
+
+/// Applies the Electron window chrome: hidden inset titlebar with full-size content,
+/// transparent titlebar, and the themed background color instead of a white flash.
+struct WindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { configure(view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { configure(nsView.window) }
+    }
+
+    private func configure(_ window: NSWindow?) {
+        guard let window else { return }
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.styleMask.insert(.fullSizeContentView)
+        window.isMovableByWindowBackground = false
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        window.backgroundColor = dark
+            ? NSColor(srgbRed: 0x0d / 255, green: 0x0f / 255, blue: 0x12 / 255, alpha: 1)
+            : .white
     }
 }
 
@@ -50,6 +83,8 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         super.init()
         userContent.add(self, name: "aetherInvoke")
         userContent.add(self, name: "aetherEmit")
+        userContent.add(self, name: "aetherListen")
+        userContent.add(self, name: "aetherWindowDrag")
         webView.navigationDelegate = self
     }
 
@@ -78,6 +113,37 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     // MARK: WKScriptMessageHandler
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "aetherWindowDrag" {
+            guard let body = message.body as? [String: Any] else { return }
+            let dx = (body["dx"] as? NSNumber)?.doubleValue ?? 0
+            let dy = (body["dy"] as? NSNumber)?.doubleValue ?? 0
+            let isPetWindow = query.contains("window=pet")
+            DispatchQueue.main.async {
+                let target: NSWindow? = isPetWindow
+                    ? PetCompanion.shared.petWindow
+                    : NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) })
+                guard let window = target else { return }
+                let origin = window.frame.origin
+                window.setFrameOrigin(NSPoint(x: origin.x + dx, y: origin.y - dy))
+            }
+            return
+        }
+        if message.name == "aetherListen" {
+            guard let body = message.body as? [String: Any], let channel = body["channel"] as? String else { return }
+            let router = self.router
+            switch channel {
+            case "aether:daemon-status":
+                let connected = FileManager.default.fileExists(atPath: resolveDaemonSocketPath())
+                router.publishDaemonStatus(connected ? "connected" : "disconnected")
+            case "aether:theme-sync":
+                DispatchQueue.main.async {
+                    let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    router.push(channel: "aether:theme-sync", payload: .string(dark ? "dark" : "light"))
+                }
+            default: break
+            }
+            return
+        }
         if message.name == "aetherEmit" {
             if let body = message.body as? [String: Any], let channel = body["channel"] as? String {
                 let payload = JSONValue.convert(body["payload"] ?? [:])

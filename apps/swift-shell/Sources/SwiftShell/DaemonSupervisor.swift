@@ -9,12 +9,26 @@ final class DaemonSupervisor: @unchecked Sendable {
     private var child: Process?
     private var failedHotReleaseIds = Set<String>()
     private let lock = NSLock()
+    private var inFlightStart: Task<Bool, Never>?
 
     var socketPath: String { resolveDaemonSocketPath() }
     var sharedUserDataDir: String { NSHomeDirectory() + "/Library/Application Support/@aether/desktop" }
     var dataDir: String { ProcessInfo.processInfo.environment["AETHER_DIR"] ?? NSHomeDirectory() + "/.aether" }
 
     // MARK: - Public
+
+    /// Single-flight start: concurrent callers share one attempt, so a reconnect storm
+    /// spawns at most one daemon process.
+    func ensureRunning() async -> Bool {
+        lock.lock()
+        if let existing = inFlightStart { lock.unlock(); return await existing.value }
+        let task = Task { await self.start() }
+        inFlightStart = task
+        lock.unlock()
+        let result = await task.value
+        lock.lock(); inFlightStart = nil; lock.unlock()
+        return result
+    }
 
     func start(allowHotRollback: Bool = true) async -> Bool {
         // Reuse an already-reachable daemon.

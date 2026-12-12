@@ -91,6 +91,29 @@ final class SubscriptionSocket: @unchecked Sendable {
     }
 
     private func runLoop() {
+        // Reconnect with backoff while the shell is alive: the daemon can be restarted
+        // underneath us (kernel hot-update, crash), exactly like Electron's retry loop.
+        var attempt = 0
+        while true {
+            lock.lock(); let keep = running; lock.unlock()
+            if !keep { break }
+            let ok = runOnce()
+            owner?.emitConversation(instanceId: sessionId, event: .object(["type": .string("stream_closed")]))
+            lock.lock(); let stillRunning = running; lock.unlock()
+            if !stillRunning { break }
+            attempt = ok ? 1 : attempt + 1
+            if attempt > 20 { break }
+            let delay = min(10_000, 500 * attempt)
+            Thread.sleep(forTimeInterval: Double(delay) / 1000)
+            Task { _ = await DaemonSupervisor.shared.ensureRunning() }
+        }
+        lock.lock(); let wasRunning = running; running = false; lock.unlock()
+        if wasRunning { owner?.noteClosed(sessionId: sessionId) }
+    }
+
+    /// One connection lifetime. Returns true when the daemon answered the subscribe handshake.
+    private func runOnce() -> Bool {
+        var subscribed = false
         do {
             let sock = try unixConnect(path: socketPath)
             lock.lock(); fd = sock; lock.unlock()
@@ -107,7 +130,7 @@ final class SubscriptionSocket: @unchecked Sendable {
             var raw = [UInt8](repeating: 0, count: 65536)
             while true {
                 lock.lock(); let keep = running; lock.unlock()
-                if !keep { return }
+                if !keep { return false }
 
                 // Drain buffered lines.
                 while let nl = buffer.firstIndex(of: 0x0A) {
@@ -123,8 +146,9 @@ final class SubscriptionSocket: @unchecked Sendable {
                         let seq = msg["seq"]?.numberValue.map { Int($0) }
                         owner?.noteSeq(sessionId: sid, seq: seq)
                         owner?.emitConversation(instanceId: sid, event: event)
+                    } else if msg["type"]?.stringValue == "response", msg["ok"]?.boolValue == true {
+                        subscribed = true   // subscribe ack
                     }
-                    // responses (subscribe ack etc.) are consumed silently
                 }
 
                 let n = recv(sock, &raw, raw.count, 0)
@@ -137,7 +161,6 @@ final class SubscriptionSocket: @unchecked Sendable {
         } catch {
             // connection failed
         }
-        lock.lock(); let wasRunning = running; running = false; lock.unlock()
-        if wasRunning { owner?.noteClosed(sessionId: sessionId) }
+        return subscribed
     }
 }

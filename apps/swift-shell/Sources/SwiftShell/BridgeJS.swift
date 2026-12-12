@@ -38,6 +38,7 @@ let bridgeJS = #"""
   function subscribe(channel, handler) {
     if (!listeners.has(channel)) listeners.set(channel, []);
     listeners.get(channel).push(handler);
+    try { window.webkit.messageHandlers.aetherListen.postMessage({ channel: channel }); } catch (e) {}
     let disposed = false;
     return function () {
       if (disposed) return;
@@ -47,6 +48,32 @@ let bridgeJS = #"""
       if (i >= 0) list.splice(i, 1);
     };
   }
+
+  // Electron titlebar drag regions (`-webkit-app-region: drag`) do nothing in WKWebView.
+  // Track the same selectors and move the native window by the pointer delta instead.
+  (function () {
+    const dragSelectors = [
+      ".reference-brand", ".reference-main-header", ".surface-header", ".operation-page-header",
+      ".capability-page-header", ".settings-header", ".task-page-header", ".git-surface-header",
+    ].join(",");
+    const interactive = "button, a, input, textarea, select, [role=button], [contenteditable=true]";
+    let active = null;
+    document.addEventListener("mousedown", function (e) {
+      if (e.button !== 0 || !e.target || !e.target.closest) return;
+      if (!e.target.closest(dragSelectors)) return;
+      if (e.target.closest(interactive)) return;
+      active = { x: e.screenX, y: e.screenY };
+      e.preventDefault();
+    }, true);
+    document.addEventListener("mousemove", function (e) {
+      if (!active) return;
+      const dx = e.screenX - active.x, dy = e.screenY - active.y;
+      if (!dx && !dy) return;
+      active = { x: e.screenX, y: e.screenY };
+      try { window.webkit.messageHandlers.aetherWindowDrag.postMessage({ dx: dx, dy: dy }); } catch (err) {}
+    }, true);
+    document.addEventListener("mouseup", function () { active = null; }, true);
+  })();
 
   window.aether = {
     isNative: true,
