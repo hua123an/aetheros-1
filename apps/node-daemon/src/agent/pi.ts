@@ -48,7 +48,7 @@ import { wrapJevTools } from "../jev-runtime.js";
 import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, digestActionArguments, registerMandateRevocationHandler, updateActionAuthorization, type MandateOutcome } from "../authorization-ops.js";
 import { buildRuntimeContextAsync } from "../context-builder.js";
 import { getAppSettings, getUserProfile } from "../conversation-config.js";
-import { buildPersonaSection, createPersonaContextExtension } from "./persona-context.js";
+import { buildCompactPersonaSection, buildPersonaSection, createPersonaContextExtension } from "./persona-context.js";
 import { tryAutomaticToolApproval } from "../approval-policy.js";
 import { recallContextMemory, type ContextMemoryRecord } from "../memory-ops.js";
 import { extractReferencedSessionIds, listReadableSessions, readCrossSession, searchCrossSessions } from "../session-recall.js";
@@ -1356,10 +1356,10 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 			});
 			pi.on("tool_result", async (event) => await interceptor.toolResult(event as unknown as Record<string, unknown>) as never);
 		});
-		const persona = buildPersonaSection(userProfile);
+		const persona = leanContext ? buildCompactPersonaSection(userProfile) : buildPersonaSection(userProfile);
 		const extensionFactories: ExtensionFactory[] = [
 			createActiveToolContextExtension(toolSearchPlan.activeToolNames, { allowAutoSwarm: executionSource !== "swarm_worker", lean: leanContext }),
-			...(leanContext ? [] : [createPersonaContextExtension(persona)]),
+			createPersonaContextExtension(persona),
 			...(toolSearchPlan.enableToolSearch ? [createToolSearchExtension()] : []),
 			createProviderResponseTelemetryExtension(() => activeTurnCtx.onProviderStatus, { dynamic: true }),
 			(pi) => {
