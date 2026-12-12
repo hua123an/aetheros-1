@@ -7,7 +7,7 @@ import WebKit
 @main
 struct SwiftShellApp: App {
     init() {
-        // Ensure `window.aether` injection handler naming matches BridgeJS.
+        Notifications.shared.requestAuthorization()
     }
 
     var body: some Scene {
@@ -70,13 +70,18 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         do { _ = try server.start(); webServer = server; return server } catch { return nil }
     }
 
-    init(query: String = "") {
+    init(query: String = "", transparent: Bool = false) {
         let userContent = WKUserContentController()
         let config = WKWebViewConfiguration()
         let script = WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         userContent.addUserScript(script)
         config.userContentController = userContent
         let webView = WKWebView(frame: .zero, configuration: config)
+        if transparent {
+            // The pet floats over the wallpaper: an opaque webview paints a white box.
+            webView.setValue(false, forKey: "drawsBackground")
+            webView.underPageBackgroundColor = .clear
+        }
         self.webView = webView
         self.router = BridgeRouter.shared
         self.query = query

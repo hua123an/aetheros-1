@@ -26,6 +26,10 @@ final class PetCompanion: NSObject, @unchecked Sendable {
 
     // MARK: - Window
 
+    // Same geometry as Electron's pet window (main.ts PET_COMPACT_* / PET_EXPANDED_*).
+    static let compactSize = NSSize(width: 210, height: 264)
+    static let expandedSize = NSSize(width: 468, height: 548)
+
     func createPetWindow() {
         DispatchQueue.main.async { [weak self] in self?._createPetWindowOnMain() }
     }
@@ -34,11 +38,11 @@ final class PetCompanion: NSObject, @unchecked Sendable {
         if let w = petWindow, w.isVisible || true { /* existing */ }
         guard petWindow == nil else { petWindow?.orderFrontRegardless(); return }
 
-        let controller = ShellController(query: "?window=pet")
+        let controller = ShellController(query: "?window=pet", transparent: true)
         petController = controller
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 120, height: 120),
+            contentRect: NSRect(origin: .zero, size: Self.compactSize),
             styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered, defer: false
         )
@@ -53,10 +57,10 @@ final class PetCompanion: NSObject, @unchecked Sendable {
         panel.ignoresMouseEvents = true
         panel.contentView = controller.webView
 
-        // Position bottom-right-ish.
+        // Bottom-right anchor with Electron's 20/18 margins.
         if let screen = NSScreen.main {
             let f = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: f.maxX - 140, y: f.minY + 40))
+            panel.setFrameOrigin(NSPoint(x: f.maxX - Self.compactSize.width - 20, y: f.minY + 18))
         }
         petWindow = panel
         panel.orderFrontRegardless()
@@ -99,10 +103,18 @@ final class PetCompanion: NSObject, @unchecked Sendable {
     func syncGeometry() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let w = self.petWindow else { return }
-            let width: CGFloat = self.expanded ? 360 : 120
-            let height: CGFloat = self.expanded ? 460 : 120
-            let origin = w.frame.origin
-            w.setFrame(NSRect(x: origin.x, y: origin.y, width: width, height: height), display: true, animate: false)
+            let size = self.expanded ? Self.expandedSize : Self.compactSize
+            // Keep the bottom-right anchor pinned so the pet never shifts when resizing.
+            let anchorRight = w.frame.maxX
+            let anchorBottom = w.frame.minY
+            var next = NSRect(x: anchorRight - size.width, y: anchorBottom, width: size.width, height: size.height)
+            if let screen = w.screen ?? NSScreen.main {
+                let wa = screen.visibleFrame
+                next.origin.x = max(wa.minX + 12, min(wa.maxX - size.width - 12, next.origin.x))
+                next.origin.y = max(wa.minY + 12, min(wa.maxY - size.height - 12, next.origin.y))
+            }
+            w.setFrame(next, display: true, animate: false)
+            if self.expanded { w.makeKeyAndOrderFront(nil) } else { w.orderFrontRegardless() }
         }
     }
 

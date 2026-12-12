@@ -128,12 +128,16 @@ final class BridgeRouter: @unchecked Sendable {
             push(channel: "aether:theme-sync", payload: .string(effective))
             return .bool(true)
         case "notify_task_completed":
-            let content = UNMutableNotificationContent()
-            content.title = input["title"]?.stringValue ?? "AetherOS"
-            content.body = input["message"]?.stringValue ?? input["body"]?.stringValue ?? "任务完成"
-            let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-            _ = try? await UNUserNotificationCenter.current().add(req)
-            return .bool(true)
+            // Electron parity: respect the desktopNotifications setting and the
+            // notificationThresholdSec floor unless the caller forces it.
+            let settings = (try? await appOp("get_app_settings"))?.objectValue
+            if settings?["desktopNotifications"]?.boolValue == false { return .bool(false) }
+            let thresholdMs = max(0, settings?["notificationThresholdSec"]?.numberValue ?? 5) * 1_000
+            let durationMs = input["durationMs"]?.numberValue ?? 0
+            if input["force"]?.boolValue != true, durationMs < thresholdMs { return .bool(false) }
+            let title = input["title"]?.stringValue ?? "AetherOS"
+            let body = input["message"]?.stringValue ?? input["body"]?.stringValue ?? "任务完成"
+            return .bool(Notifications.shared.show(title: title, body: body) { Notifications.shared.focusMainWindow() })
         default: break
         }
 
