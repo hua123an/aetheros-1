@@ -380,6 +380,13 @@ export function turnProgressFromEvent(
  * and the island render this, so the two surfaces always name the same activity
  * the same way — the Chinese `label` above is diagnostic copy, not display copy.
  */
+/** Start time for the HUD row: the turn's own start, or when the working period began.
+ *  Falling back to `now` (the old behavior) made the elapsed clock read 0s forever
+ *  whenever `isWorking` outlived a cleared turn. */
+export function progressStartedAt(progress: TurnProgress | undefined, workingSince: number | undefined, now: number): number {
+	return progress?.startedAt ?? workingSince ?? now;
+}
+
 export function turnVerb(progress: TurnProgress | undefined, seconds: number): string {
 	if (!progress) return "Reasoning";
 	if (progress.stage === "reviewing") return "Reviewing";

@@ -286,3 +286,17 @@ describe("waiting for the provider first token", () => {
 		expect(awaitingFirstTokenLabel(16_000)).toBe("已等待 16s，模型仍未开始输出（请求已发出，可能是模型服务排队）");
 	});
 });
+
+describe("HUD elapsed clock", () => {
+	it("keeps a stable start when the turn is cleared but work continues", async () => {
+		const { progressStartedAt } = await import("./turn-progress");
+		// The regression: without a latched start this returned `now` on every render, so the
+		// row showed "Reasoning... 0s" forever.
+		expect(progressStartedAt(undefined, 1_000, 5_000)).toBe(1_000);
+		expect(progressStartedAt(undefined, 1_000, 60_000)).toBe(1_000);
+		// A live turn's own start wins over the latch.
+		expect(progressStartedAt({ instanceId: "x", stage: "thinking", label: "", startedAt: 900 }, 1_000, 5_000)).toBe(900);
+		// Nothing known yet: the current time is still the only option.
+		expect(progressStartedAt(undefined, undefined, 5_000)).toBe(5_000);
+	});
+});

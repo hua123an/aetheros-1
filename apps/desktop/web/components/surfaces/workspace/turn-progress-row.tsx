@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { awaitingFirstTokenLabel, awaitingFirstTokenMs, turnVerb, type TurnProgress } from "../../../lib/turn-progress";
+import { useEffect, useRef, useState } from "react";
+import { awaitingFirstTokenLabel, awaitingFirstTokenMs, progressStartedAt, turnVerb, type TurnProgress } from "../../../lib/turn-progress";
 
 export interface TurnProgressRowProps {
 	progress?: TurnProgress;
@@ -24,6 +24,14 @@ function formatTokens(count?: number): string {
 
 export function TurnProgressRow({ progress, isWorking, tokens }: TurnProgressRowProps) {
 	const [now, setNow] = useState(() => Date.now());
+	// `isWorking` can outlive a cleared turn (settlement race, dispatching before turn_start).
+	// Without a latched start the row would read `startedAt = now` every render and show 0s forever.
+	const workingSinceRef = useRef<number | undefined>(undefined);
+
+	useEffect(() => {
+		if (!isWorking) { workingSinceRef.current = undefined; return; }
+	 if (workingSinceRef.current === undefined) workingSinceRef.current = Date.now();
+	}, [isWorking]);
 
 	useEffect(() => {
 		if (!progress && !isWorking) return;
@@ -32,7 +40,7 @@ export function TurnProgressRow({ progress, isWorking, tokens }: TurnProgressRow
 		return () => window.clearInterval(timer);
 	}, [progress, isWorking]);
 
-	const startedAt = progress?.startedAt || now;
+	const startedAt = progressStartedAt(progress, workingSinceRef.current, now);
 	const seconds = Math.max(0, Math.floor((now - startedAt) / 1_000));
 
 	// Shared with the island so both surfaces name the activity identically.

@@ -977,7 +977,7 @@ export function App() {
 							instanceId: sessionId,
 							stage: "thinking",
 							label: "事件同步恢复，正在继续处理…",
-							startedAt: Date.now(),
+							startedAt: sessionStateRef.current.turn?.instanceId === sessionId ? (sessionStateRef.current.turn?.startedAt ?? Date.now()) : Date.now(),
 						} : undefined);
 						syncQueuedFollowUps(sessionId, (snapshot) => {
 							if (selectedInstanceIdRef.current !== sessionId) return;
