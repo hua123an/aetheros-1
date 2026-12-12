@@ -12,25 +12,8 @@ final class BridgeRouter: @unchecked Sendable {
     private var booted = false
 
     // Channels consciously not ported in P0, reported honestly to the caller.
-    static let unsupportedChannels: Set<String> = [
-        "capture_ambient_screen", "capture_preview_region", "read_clipboard_image", "system_capture_screen",
-        "system_get_active_app", "system_get_telemetry", "system_kill_port", "system_list_ports", "system_manage_clipboard",
-        "start_speech_recognition", "stop_speech_recognition",
-        "show_island_window", "hide_island_window", "toggle_island_window", "set_island_expanded",
-        "show_pet_window", "hide_pet_window", "toggle_pet_window", "pet_release_keyboard_focus",
-        "restore_pet_external_focus", "move_pet_window", "show_pet_context_menu", "pet_renderer_ready",
-        "set_pet_mouse_passthrough", "pet_release_keyboard_focus", "copy_proactive_text", "record_proactive_feedback",
-        "execute_proactive_native_action", "set_proactive_enabled", "snooze_proactive", "dismiss_proactive_nudge",
-        "trigger_proactive_now", "get_proactive_status", "get_pet_companion_context", "get_pet_ambient_context",
-        "get_pet_window_state", "set_pet_expanded", "toggle_pet_expanded", "open_main_from_pet", "pet_release_keyboard_focus",
-        "open_macos_privacy_pane", "set_visual_perception_enabled",
-        "toggle_hud_window", "open_file_in_editor", "save_media", "create_video", "generate_image", "get_video",
-        "get_media_capabilities", "extract_document_text", "capture_preview_region",
-        "runtime_check_update", "runtime_download_apply", "runtime_get_info", "runtime_install_local",
-        "runtime_rollback", "runtime_select_zip_file", "restart_daemon", "start_daemon", "stop_daemon",
-        "install_conversation_package", "remove_conversation_package", "import_skill_from_url", "fetch_marketplace_repo",
-        "connect_remote_app", "authorize_app", "authorize_mcp_server", "test_mcp_server", "listen_oauth_callback",
-    ]
+    /// Honesty map for P0 parity: channels that route but remain simplified are documented
+    /// at each case; currently every renderer invoke name has a route.
 
     // MARK: - Wiring
 
