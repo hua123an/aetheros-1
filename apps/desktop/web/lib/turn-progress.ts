@@ -1,3 +1,5 @@
+import { spinnerLabel, type SpinnerVerbState } from "./spinner-verbs";
+
 export type TurnProgressStage = "submitted" | "starting" | "thinking" | "responding" | "tool" | "reviewing" | "settled" | "error";
 
 export interface TurnProgress {
@@ -75,8 +77,25 @@ export function toolLabel(toolName: string): string {
 	return TOOL_LABELS[normalized] ?? `使用 ${toolName}`;
 }
 
+/** Tools whose work is exploring rather than mutating: they draw from the search pool. */
+const SEARCH_TOOL_NAMES = new Set([
+	"read", "grep", "find", "glob", "ls", "search", "web_search", "web_fetch",
+	"session_list", "session_search", "session_read", "memory_search", "memory_overview", "tool_search",
+]);
+
+function verbPoolForTool(toolName: string | undefined): SpinnerVerbState {
+	if (!toolName) return "tool";
+	return SEARCH_TOOL_NAMES.has(toolName.toLowerCase().replace(/[-\s]/g, "_")) ? "search" : "tool";
+}
+
+/** Keep the current decorative label while the stage is unchanged; only rotate on entry. */
+function labelFor(current: TurnProgress, stage: TurnProgressStage, state: SpinnerVerbState): string {
+	if (current.stage === stage && current.label) return current.label;
+	return spinnerLabel(state);
+}
+
 export function initialTurnProgress(instanceId: string, now = Date.now()): TurnProgress {
-	return { instanceId, stage: "submitted", label: "已提交，正在连接代理…", startedAt: now, toolCount: 0 };
+	return { instanceId, stage: "submitted", label: spinnerLabel("connecting"), startedAt: now, toolCount: 0 };
 }
 
 export function submittedTurnProgress(instanceId: string, now = Date.now()): TurnProgress {
@@ -202,9 +221,9 @@ function reduceTurnProgressInner(
 		};
 	}
 	if (type === "compaction_started") {
-		return { ...current, stage: "starting", label: "正在整理对话上下文…" };
+		return { ...current, stage: "starting", label: labelFor(current, "starting", "compacting") };
 	}
-	if (type === "agent_start") return { ...current, stage: "starting", label: "代理已启动，准备处理中…" };
+	if (type === "agent_start") return { ...current, stage: "starting", label: labelFor(current, "starting", "connecting") };
 	if (type === "turn_start") {
 		const explicitStep = typeof event.step === "number" ? event.step : undefined;
 		const inFollowUpRound =
@@ -217,7 +236,7 @@ function reduceTurnProgressInner(
 		return {
 			...current,
 			stage: "thinking",
-			label: isInitial ? "正在思考…" : `第 ${step} 步思考与规划中…`,
+			label: isInitial ? spinnerLabel("thinking") : `Step ${step} · ${spinnerLabel("thinking")}`,
 			step,
 			maxSteps: typeof event.maxSteps === "number" ? event.maxSteps : current.maxSteps,
 			model,
@@ -229,16 +248,20 @@ function reduceTurnProgressInner(
 		return {
 			...current,
 			stage: "thinking",
-			label: hasExecutedTools ? "已完成工具调用，正在分析结果并规划下一步…" : (current.label === "代理已启动，准备处理中…" ? "正在思考…" : (current.label || "正在思考…")),
+			label: hasExecutedTools
+				? labelFor(current, "thinking", "thinking")
+				: (current.stage === "thinking" && current.label ? current.label : spinnerLabel("thinking")),
 		};
 	}
 	if (type === "tool_execution_start" || type === "tool_execution_update") {
 		const name = typeof event.toolName === "string" ? event.toolName : undefined;
 		const isSubagent = name === "subagent";
+		const pool: SpinnerVerbState = type === "tool_execution_update" ? "waiting" : verbPoolForTool(name);
+		const decorative = isSubagent ? `🤖 ${labelFor(current, "tool", "tool")}` : name ? `${labelFor(current, "tool", pool)} · ${name}` : spinnerLabel("tool");
 		return {
 			...current,
 			stage: "tool",
-			label: isSubagent ? "🤖 正在执行独立子任务…" : name ? toolLabel(name) : "正在执行工具…",
+			label: decorative,
 			toolName: name,
 			toolStartedAt: type === "tool_execution_start" ? now : current.toolStartedAt ?? now,
 			lastToolName: name ?? current.lastToolName,
@@ -246,11 +269,10 @@ function reduceTurnProgressInner(
 	}
 	if (type === "tool_execution_end") {
 		const count = (current.toolCount ?? 0) + 1;
-		const lastLabel = current.toolName ? toolLabel(current.toolName) : current.lastToolName ? toolLabel(current.lastToolName) : undefined;
 		return {
 			...current,
 			stage: "thinking",
-			label: lastLabel ? `已完成${lastLabel}，分析结果中…` : "继续处理中…",
+			label: spinnerLabel("thinking"),
 			toolName: undefined,
 			toolStartedAt: undefined,
 			toolCount: count,
@@ -264,8 +286,7 @@ function reduceTurnProgressInner(
 			messageType === "reasoning_delta" ||
 			messageType === "reasoning_start"
 		) {
-			const hasExecutedTools = (current.toolCount ?? 0) > 0;
-			const label = hasExecutedTools ? "结合执行结果深入思考中…" : "正在思考…";
+			const label = labelFor(current, "thinking", "thinking");
 			if (current.stage === "thinking" && current.label === label) return current;
 			return {
 				...current,
@@ -274,12 +295,12 @@ function reduceTurnProgressInner(
 			};
 		}
 		if (messageType === "text_delta") {
-			if (current.stage === "responding" && current.label === "正在组织回复…") return current;
-			return { ...current, stage: "responding", label: "正在组织回复…" };
+			if (current.stage === "responding") return current;
+			return { ...current, stage: "responding", label: spinnerLabel("responding") };
 		}
 		if (messageType === "toolcall_delta") {
-			if (current.stage === "tool" && current.label === "正在准备下一步操作…") return current;
-			return { ...current, stage: "tool", label: "正在准备下一步操作…" };
+			if (current.stage === "tool") return current;
+			return { ...current, stage: "tool", label: spinnerLabel("tool") };
 		}
 	}
 	if (type === "review_start") {
@@ -290,8 +311,8 @@ function reduceTurnProgressInner(
 			...current,
 			stage: "reviewing",
 			label: isAsync
-				? `🧐 ${reviewer} 正在后台质检… (不阻塞交互)`
-				: `🧐 ${reviewer} 正在对方案与修改进行双盲质检${attempt}…`,
+				? `🧐 ${reviewer} · ${spinnerLabel("review")} (background)`
+				: `🧐 ${reviewer} · ${spinnerLabel("review")}${attempt}`,
 		};
 	}
 	if (type === "review_result") {
@@ -303,8 +324,8 @@ function reduceTurnProgressInner(
 				...current,
 				stage: "reviewing",
 				label: isAsync
-					? `⚠️ ${reviewer} 质检提示已记录至对话`
-					: `⚠️ ${reviewer} 质检驳回，主模型正在重新修正缺陷…`,
+					? `⚠️ ${reviewer} · notes recorded · ${spinnerLabel("retry")}`
+					: `⚠️ ${reviewer} rejected · ${spinnerLabel("retry")}`,
 			};
 		}
 		if (status === "approved") {
@@ -312,8 +333,8 @@ function reduceTurnProgressInner(
 				...current,
 				stage: "responding",
 				label: isAsync
-					? `✅ ${reviewer} 质检通过`
-					: `✅ ${reviewer} 质检通过，正在完成本轮交付…`,
+					? `✅ ${reviewer} approved`
+					: `✅ ${reviewer} approved · ${spinnerLabel("finishing")}`,
 			};
 		}
 	}
@@ -321,7 +342,7 @@ function reduceTurnProgressInner(
 		return {
 			...current,
 			stage: "responding",
-			label: "正在整理结果并收尾…",
+			label: spinnerLabel("finishing"),
 			toolName: undefined,
 			toolStartedAt: undefined,
 		};
@@ -330,17 +351,17 @@ function reduceTurnProgressInner(
 		return {
 			...current,
 			stage: "responding",
-			label: "回复已完成，正在同步状态…",
+			label: spinnerLabel("celebrating"),
 			toolName: undefined,
 			toolStartedAt: undefined,
 		};
 	}
 	if (isTerminalTurnEvent(type, event.status)) return undefined;
 	if (type === "stream_error" || type === "pi_error") {
-		return { ...current, stage: "error", label: "执行遇到问题，正在收尾…" };
+		return { ...current, stage: "error", label: `⚠️ ${spinnerLabel("retry")}` };
 	}
 	if (type === "stream_closed") {
-		return { ...current, stage: "error", label: "连接中断，正在恢复执行状态…" };
+		return { ...current, stage: "error", label: `⚠️ reconnecting · ${spinnerLabel("waiting")}` };
 	}
 	if (type === "abort" || type === "send_error") return undefined;
 	return { ...current, startedAt: current.startedAt || now };
