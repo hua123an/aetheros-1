@@ -22,3 +22,15 @@ test("lean tool sections keep only call-shaping guidance", async () => {
 	assert.ok(lean.capabilities.includes("tool_search"));
 	assert.ok(lean.capabilities.includes("Batch independent tool calls"));
 });
+
+test("the model is told it is AetherOS, not pi, unless the owner set a prompt", async () => {
+	const { AETHEROS_PREAMBLE, applyAetherosIdentity } = await import("../dist/agent/pi.js");
+	assert.match(AETHEROS_PREAMBLE, /AetherOS/);
+	assert.doesNotMatch(AETHEROS_PREAMBLE, /running inside pi,/);
+	const own = { customPrompt: "private owner prompt" };
+	applyAetherosIdentity(own);
+	assert.equal(own.customPrompt, "private owner prompt");
+	const fresh = {};
+	applyAetherosIdentity(fresh);
+	assert.equal(fresh.customPrompt, AETHEROS_PREAMBLE);
+});

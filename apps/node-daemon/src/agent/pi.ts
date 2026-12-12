@@ -865,6 +865,7 @@ export function buildActiveToolSections(selectedTools: Iterable<string>, options
 export function createActiveToolContextExtension(fallbackActiveTools?: readonly string[], options?: { allowAutoSwarm?: boolean; lean?: boolean }): ExtensionFactory {
 	return (pi) => {
 		pi.on("before_agent_start", (event) => {
+			applyAetherosIdentity(event.systemPromptOptions);
 			const { capabilities, webTools, richUi } = buildActiveToolSections(event.systemPromptOptions.selectedTools ?? [], options);
 			event.systemPromptOptions.sections.aether_capabilities = capabilities;
 			if (webTools) event.systemPromptOptions.sections.aether_web_tools = webTools;
@@ -947,6 +948,17 @@ function capToolResults<T extends { execute: (...args: never[]) => Promise<{ con
 			return dropped > 0 ? { ...result, content } : result;
 		},
 	}));
+}
+
+/**
+ * The identity the model introduces itself with. Pi's default preamble says "running inside pi",
+ * which makes AetherOS answer as "pi"; the harness stays pi underneath, the product is AetherOS.
+ */
+export const AETHEROS_PREAMBLE = "You are AetherOS, a personal agent OS running on the user's macOS desktop (the underlying coding harness is pi). When asked who you are, say you are AetherOS. Help users inspect files, run commands, and modify code.";
+
+/** Fill the preamble only when the user/owner did not set one of their own. */
+export function applyAetherosIdentity(options: { customPrompt?: string }): void {
+	if (!options.customPrompt) options.customPrompt = AETHEROS_PREAMBLE;
 }
 
 /** Lean mode: let Pi's native prompt stand and fetch AetherOS context through tools only when needed. */
@@ -1039,7 +1051,6 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 		if (status) activeTurnCtx.onProviderStatus?.(status);
 		},
 	});
-	/** Lean mode: let Pi's native prompt stand and fetch AetherOS context through tools only when needed. */
 	const leanContext = shouldUseLeanContext(appSettings);
 	// Load MCP tools AFTER isolated extension grants settle so `grantMandateCapability("extension.invoke")`
 	// cannot bump policy_revision and expire in-flight `mcp.invoke` connect authorizations.
