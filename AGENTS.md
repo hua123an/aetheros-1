@@ -15,6 +15,8 @@
 
 ## 桌面壳与内核热更新边界
 
+- **Swift 壳（`apps/swift-shell`）是唯一维护的桌面端**：用户已决定此后只使用 Swift 版。Electron 壳（`apps/desktop` 中的 electron 部分）仅作历史参考，不再重打、不再安装；下面只涉及 electron-builder 打包的规则只在对该遗留实现做取证时参考。Swift 应用用 `apps/swift-shell/scripts/package-app.sh` 构建（自包含、adhoc 签名）。
+
 - **只改内核严禁整包重打桌面端**：仅修改 `apps/node-daemon/**`、`packages/superagent/**`、`workers/bench/read_document.py` 且未变更桌面↔内核 IPC 契约时，不要运行 `./scripts/install-local.sh` 或 `electron-builder` 重打 `.app`；本地生效统一用 `yarn kernel:update`（回滚用 `yarn kernel:rollback`，独立内核包用 `yarn kernel:package` / `yarn kernel:package --light`）。
 - **需要重打桌面壳的场景**：修改了 `apps/desktop/web/**`、`apps/desktop/electron/**`，或新增/修改了 Electron 主进程 IPC channel 时，才需要更新桌面端壳子。
 - **解析与回滚红线**：`apps/desktop/electron/main.ts` 必须继续通过 `apps/desktop/electron/kernel-runtime.ts` 解析内核（优先级：`AETHER_DAEMON_RUNTIME_DIR`/`AETHER_KERNEL_DIR` → `~/.aether/runtime/current` → `.app` 内置兜底），并保留启动失败自动回滚逻辑；禁止把打包态入口重新写死为 `process.resourcesPath/node-daemon`。
