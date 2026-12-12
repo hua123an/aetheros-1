@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 import WebKit
 
+
+
 @main
 struct SwiftShellApp: App {
     init() {
@@ -26,6 +28,13 @@ struct ShellView: View {
 final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     let webView: WKWebView
     let router: BridgeRouter
+    private var webServer: LocalWebServer?
+
+    /// `startWebServer`, retained for app lifetime.
+    func startWebServer(root: URL) -> LocalWebServer? {
+        let server = LocalWebServer(root: root)
+        do { _ = try server.start(); webServer = server; return server } catch { return nil }
+    }
 
     override init() {
         let userContent = WKUserContentController()
@@ -48,7 +57,13 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         } else if let urlString = ProcessInfo.processInfo.environment["SWIFTSHELL_URL"], let url = URL(string: urlString) {
             webView.load(URLRequest(url: url))
         } else if let index = ShellPaths.webIndex() {
-            webView.loadFileURL(index, allowingReadAccessTo: index.deletingLastPathComponent())
+            // WKWebView blocks ES modules on file://; serve the bundle over loopback HTTP.
+            let webRoot = index.deletingLastPathComponent()
+            if let server = startWebServer(root: webRoot) {
+                webView.load(URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/")!))
+            } else {
+                webView.loadFileURL(index, allowingReadAccessTo: webRoot)   // fallback
+            }
         } else if let url = URL(string: "http://127.0.0.1:5180/") {
             webView.load(URLRequest(url: url))
         }
