@@ -11,6 +11,18 @@ struct SwiftShellApp: App {
     }
 
     var body: some Scene {
+        MenuBarExtra {
+            Button("显示主窗口") { focusMainWindow() }
+            Button(PetCompanion.shared.isVisible ? "隐藏桌宠" : "显示桌宠") { PetCompanion.shared.toggle() }
+            Divider()
+            Button("退出 AetherOS") { NSApp.terminate(nil) }
+        } label: {
+            if let tray = Self.trayImage {
+                Image(nsImage: tray)
+            } else {
+                Image(systemName: "circle.hexagongrid")
+            }
+        }
         WindowGroup("AetherOS") {
             ShellView()
                 .frame(minWidth: 900, minHeight: 640)
@@ -48,6 +60,23 @@ struct WindowConfigurator: NSViewRepresentable {
         window.backgroundColor = dark
             ? NSColor(srgbRed: 0x0d / 255, green: 0x0f / 255, blue: 0x12 / 255, alpha: 1)
             : .white
+    }
+}
+
+/// Menu bar template icon shipped in Contents/Resources (trayTemplate.png + @2x).
+extension SwiftShellApp {
+    static var trayImage: NSImage? {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("trayTemplate.png") else { return nil }
+        let image = NSImage(contentsOf: url)
+        image?.isTemplate = true
+        return image
+    }
+}
+
+func focusMainWindow() {
+    DispatchQueue.main.async {
+        NSApp.activate(ignoringOtherApps: true)
+        (NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) }) ?? NSApp.windows.first)?.makeKeyAndOrderFront(nil)
     }
 }
 

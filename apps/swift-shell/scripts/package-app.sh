@@ -31,6 +31,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$SHELL_DIR/.build/release/SwiftShell" "$APP/Contents/MacOS/SwiftShell"
 cp -R "$ROOT/apps/desktop/dist" "$APP/Contents/Resources/web"
 
+# App + menu bar icons (same assets Electron packaged).
+ICON_DIR="$ROOT/apps/desktop/build"
+cp "$ICON_DIR/icon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$ICON_DIR/trayTemplate.png" "$APP/Contents/Resources/trayTemplate.png"
+[ -f "$ICON_DIR/trayTemplate@2x.png" ] && cp "$ICON_DIR/trayTemplate@2x.png" "$APP/Contents/Resources/trayTemplate@2x.png"
+
 if [ "$SKIP_KERNEL" -eq 0 ]; then
 	if [ ! -f "$KERNEL_SOURCE/dist/index.js" ]; then
 		echo "kernel not staged at $KERNEL_SOURCE; run 'yarn --cwd apps/desktop build' first" >&2
@@ -58,7 +64,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <dict>
     <key>CFBundleExecutable</key><string>SwiftShell</string>
     <key>CFBundleIdentifier</key><string>com.aetheros.swift-shell</string>
-    <key>CFBundleName</key><string>AetherOS-Swift</string>
+    <key>CFBundleName</key><string>AetherOS</string>
+    <key>CFBundleDisplayName</key><string>AetherOS</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.2.0</string>
     <key>CFBundleVersion</key><string>1</string>
