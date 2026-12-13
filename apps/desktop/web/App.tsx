@@ -24,7 +24,6 @@ import { ReferenceWorkspacePreview } from "./components/surfaces/workspace/works
 import type { AppMode } from "./components/surfaces/workspace/mode-tab-bar";
 import { ProviderAuthDialog } from "./components/surfaces/dialogs/provider-auth-dialog";
 import { EditProfileDialog } from "./components/surfaces/dialogs/edit-profile-dialog";
-import { AuthAccountDialog } from "./components/surfaces/dialogs/auth-account-dialog";
 import { RenameConversationDialog } from "./components/surfaces/dialogs/rename-conversation-dialog";
 import { DeleteConversationDialog } from "./components/surfaces/dialogs/delete-conversation-dialog";
 import { DeleteProjectDialog, type DeleteProjectTarget } from "./components/surfaces/dialogs/delete-project-dialog";
@@ -354,8 +353,6 @@ export function App() {
 	}>({});
 	const [includeStopped, setIncludeStopped] = useState(true);
 	const [userProfile, setUserProfile] = useState<{ nickname?: string; avatarEmoji?: string; avatarUrl?: string; updatedAt?: string }>({});
-	const [editingProfile, setEditingProfile] = useState(false);
-	const [accountDialogOpen, setAccountDialogOpen] = useState(false);
 	const [showShortcutsDialog, setShowShortcutsDialog] = useState(false);
 	const [previewFileRequest, setPreviewFileRequest] = useState<FilePreviewRequest | null>(null);
 
@@ -663,7 +660,6 @@ export function App() {
 		try {
 			const next = await desktopApi.saveUserProfile(profile);
 			setUserProfile(next ?? {});
-			setEditingProfile(false);
 		} catch (caught) {
 			setError(caught instanceof Error ? caught.message : String(caught));
 		} finally {
@@ -4114,7 +4110,6 @@ return deleted;
 			appMode={appMode}
 			sidebarOpen={sidebarOpen}
 			userProfile={userProfile}
-			onOpenAccount={() => setAccountDialogOpen(true)}
 			onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
 			onCollapseSidebar={() => setSidebarOpen(false)}
 			onSelectConversation={(instanceId) => {
@@ -4330,18 +4325,6 @@ return deleted;
 				/>
 			)}
 
-			{(editingProfile || accountDialogOpen) && (
-				<AuthAccountDialog
-					profile={userProfile}
-					busy={busy === "save-profile"}
-					onClose={() => {
-						setEditingProfile(false);
-						setAccountDialogOpen(false);
-					}}
-					onSaveLocalProfile={saveUserProfile}
-					onProfileChanged={(updated) => setUserProfile((prev) => ({ ...prev, ...updated }))}
-				/>
-			)}
 
 			{authDialog && (
 				<ProviderAuthDialog

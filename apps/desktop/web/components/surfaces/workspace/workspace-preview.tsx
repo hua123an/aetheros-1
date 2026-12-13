@@ -400,7 +400,6 @@ export function ReferenceWorkspacePreview({
 	onOpenShortcuts,
 	onSwitchWorkspace,
 	userProfile,
-	onOpenAccount,
 	pendingUiRequest,
 	respondingUiRequest,
 	onRespondUiRequest,
@@ -479,7 +478,6 @@ export function ReferenceWorkspacePreview({
 	onOpenShortcuts?: () => void;
 	onSwitchWorkspace?: (cwd?: string) => void;
 	userProfile?: { nickname?: string; avatarEmoji?: string; avatarUrl?: string; assistantName?: string };
-	onOpenAccount?: () => void;
 	pendingUiRequest?: BlockingConversationUiRequest;
 	respondingUiRequest?: boolean;
 	onRespondUiRequest?: (response: ConversationUiResponse) => Promise<void>;
@@ -2485,14 +2483,6 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 							</div>
 						</div>
 						<div className="today-os-profile-popover-divider" />
-						<button
-							type="button"
-							className="today-os-popover-item"
-							onClick={() => { setProfileMenuOpen(false); onOpenAccount?.(); }}
-						>
-							<User size={14} />
-							<span>个人画像与档案</span>
-						</button>
 						<button
 							type="button"
 							className="today-os-popover-item"
