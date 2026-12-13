@@ -358,7 +358,9 @@ export function closeExecutionMandate(id: string, outcome: MandateOutcome): void
 		try { db.exec("ROLLBACK"); } catch { /* transaction may already be closed */ }
 		throw error;
 	} finally { db.close(); }
-	setMandateRevocationReason(id, outcome === "completed" ? "turn finished" : "mandate closed");
+	// Any settled outcome means the turn is over; closing the mandate afterwards is
+	// cleanup, not a new failure. The real outcome was already reported.
+	setMandateRevocationReason(id, "turn settled");
 	for (const mandateId of mandateIds) for (const handler of mandateRevocationHandlers.get(mandateId) ?? []) {
 		try { handler(); } catch { /* durable closure remains authoritative */ }
 	}

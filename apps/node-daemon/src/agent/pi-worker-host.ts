@@ -242,7 +242,7 @@ class PiWorkerHost {
 				this.unregisterMandateRevocation?.();
 				this.unregisterMandateRevocation = registerMandateRevocationHandler(message.mandateId, () => {
 					const reason = takeMandateRevocationReason(message.mandateId) ?? "Execution mandate was revoked";
-					if (reason === "turn finished") {
+					if (reason === "turn settled" || reason === "turn finished") {
 						// The turn already settled; closing the mandate afterwards must not
 						// surface an error that overwrites the real outcome.
 						this.close(); return;
