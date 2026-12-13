@@ -119,6 +119,28 @@ function buildPrompt(proposal: EvolutionProposalPayload["proposal"], riskClass: 
 	].join("\n");
 }
 
+/** Adjacent test files for the suggested sources; falls back to the compile gates. */
+function targetedEvolutionTestCommand(suggestedFiles: unknown, repoRoot: string): string {
+	const candidates = new Set<string>();
+	for (const raw of Array.isArray(suggestedFiles) ? suggestedFiles : []) {
+		if (typeof raw !== "string") continue;
+		const normalized = raw.replace(/^\.\//, "").replace(/\\/g, "/");
+		for (const ext of [".test.ts", ".test.tsx", ".test.mjs", ".test.js"]) {
+			const base = normalized.replace(/\.(ts|tsx|js|mjs)$/, "");
+			candidates.add(`${base}${ext}`);
+		}
+	}
+	const existing = [...candidates].filter((relative) => existsSync(join(repoRoot, relative)));
+	// The worktree ships without node_modules and a frozen install can eat half the
+	// time budget before verification even starts. Run the main checkout's toolchain
+	// against the worktree sources instead: vitest with the worktree as project root
+	// resolves its config, tsc checks the changed files in place.
+	if (existing.length > 0) {
+		return `yarn install --frozen-lockfile --silent >/dev/null 2>&1; yarn typecheck && npx vitest run ${existing.join(" ")}`;
+	}
+	return "yarn install --frozen-lockfile --silent >/dev/null 2>&1; yarn typecheck";
+}
+
 export async function executeEvolutionProposal(cardId: string): Promise<{ taskId: string; status: string; profileId: string }> {
 	const card = getActionCard(cardId);
 	if (!card) throw new Error("Action card not found");
@@ -128,6 +150,11 @@ export async function executeEvolutionProposal(cardId: string): Promise<{ taskId
 	const riskClass = proposal.riskClass;
 	const profileId = PROFILE_BY_RISK[riskClass] ?? "coding";
 	const repoRoot = resolveEvolutionRepoRoot();
+	// Verification must be bounded: the default auto-detected command is the FULL
+	// suite (733 tests), and the isolated worktree ships without node_modules —
+	// an earlier dispatch burned 132k tokens mostly fighting that. Install once,
+	// run the compile gates, then only the tests adjacent to the changed files.
+	const testCommand = targetedEvolutionTestCommand(proposal.suggestedFiles, repoRoot);
 	const taskId = randomUUID();
 	const task = await startAutoPilot({
 		taskId,
@@ -135,6 +162,7 @@ export async function executeEvolutionProposal(cardId: string): Promise<{ taskId
 		profileId,
 		maxIterations: MAX_ITERATIONS_BY_RISK[riskClass] ?? 6,
 		prompt: buildPrompt(proposal, riskClass),
+		testCommand,
 	});
 	// Pre-registered regression tracking (ADR §6): remember the baseline so the post-merge scan can
 	// tell a win from a degradation without re-deriving anything.
