@@ -52,7 +52,7 @@ import { buildCompactPersonaSection, buildPersonaSection, createPersonaContextEx
 import { tryAutomaticToolApproval } from "../approval-policy.js";
 import { recallContextMemory, type ContextMemoryRecord } from "../memory-ops.js";
 import { extractReferencedSessionIds, listReadableSessions, readCrossSession, searchCrossSessions } from "../session-recall.js";
-import { createBudgetClock, createRunGovernance, DEFAULT_PI_RUN_BUDGET, enforceHardRunLimits, INTERACTIVE_RUN_MS, INTERACTIVE_RUN_TOKENS, MAX_INTERACTIVE_TOOL_CALLS, WORKER_RUN_MS, WORKER_RUN_TOKENS, interactiveRunBudget, type PiRunBudget } from "./run-governance.js";
+import { createBudgetClock, createRunGovernance, DEFAULT_PI_RUN_BUDGET, enforceHardRunLimits, INTERACTIVE_RUN_MS, INTERACTIVE_RUN_TOKENS, MAX_INTERACTIVE_TOOL_CALLS, WORKER_RUN_MS, WORKER_RUN_TOOL_CALLS, WORKER_RUN_TOKENS, interactiveRunBudget, type PiRunBudget } from "./run-governance.js";
 import { createTurnCallTimer, writeTurnAudit } from "./turn-audit.js";
 import { appendEvolutionTurnSample } from "../evolution-ops.js";
 import { beginForegroundTurn } from "./foreground-turn.js";
@@ -1950,7 +1950,7 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 	// starves a fan-out of three workers before any of them can edit a file.
 	const budgetCategory: PiUsageCategory = ["interactive_session", "gateway_write", "gateway_read", "swarm_worker"].includes(executionSource) ? "personal" : "execution";
 	const configuredBudget: PiRunBudget = { ...(budgetCategory === "personal" ? interactiveRunBudget(settings) : DEFAULT_PI_RUN_BUDGET), ...budget };
-	const effectiveBudget = enforceHardRunLimits(configuredBudget, budgetCategory === "personal" ? MAX_INTERACTIVE_TOOL_CALLS : DEFAULT_PI_RUN_BUDGET.maxToolCalls, budgetCategory === "personal" ? INTERACTIVE_RUN_TOKENS : WORKER_RUN_TOKENS, budgetCategory === "personal" ? INTERACTIVE_RUN_MS : WORKER_RUN_MS);
+	const effectiveBudget = enforceHardRunLimits(configuredBudget, budgetCategory === "personal" ? MAX_INTERACTIVE_TOOL_CALLS : WORKER_RUN_TOOL_CALLS, budgetCategory === "personal" ? INTERACTIVE_RUN_TOKENS : WORKER_RUN_TOKENS, budgetCategory === "personal" ? INTERACTIVE_RUN_MS : WORKER_RUN_MS);
 	const governance = createRunGovernance(effectiveBudget);
 	const ownsMandate = !sessionOptions.existingMandateId;
 	let mandateId: string;
@@ -2317,7 +2317,7 @@ export async function createWarmInteractivePiSession(
 			const configuredBudget: PiRunBudget = { ...(budgetCategory === "personal" ? interactiveRunBudget(turnSettings) : DEFAULT_PI_RUN_BUDGET), ...turnOptions.budget };
 			const effectiveBudget = enforceHardRunLimits(
 				configuredBudget,
-				budgetCategory === "personal" ? MAX_INTERACTIVE_TOOL_CALLS : DEFAULT_PI_RUN_BUDGET.maxToolCalls,
+				budgetCategory === "personal" ? MAX_INTERACTIVE_TOOL_CALLS : WORKER_RUN_TOOL_CALLS,
 				budgetCategory === "personal" ? INTERACTIVE_RUN_TOKENS : WORKER_RUN_TOKENS,
 				budgetCategory === "personal" ? INTERACTIVE_RUN_MS : WORKER_RUN_MS,
 			);
