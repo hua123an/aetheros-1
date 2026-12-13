@@ -6,13 +6,15 @@ import WebKit
 
 @main
 struct SwiftShellApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     init() {
         Notifications.shared.requestAuthorization()
     }
 
     var body: some Scene {
         MenuBarExtra {
-            Button("显示主窗口") { focusMainWindow() }
+            Button("显示主窗口") { AppDelegate.shared?.showMainWindow() }
             Button(PetCompanion.shared.isVisible ? "隐藏桌宠" : "显示桌宠") { PetCompanion.shared.toggle() }
             Divider()
             Button("退出 AetherOS") { NSApp.terminate(nil) }
@@ -23,43 +25,57 @@ struct SwiftShellApp: App {
                 Image(systemName: "circle.hexagongrid")
             }
         }
-        WindowGroup("AetherOS") {
-            ShellView()
-                .frame(minWidth: 900, minHeight: 640)
-                .background(WindowConfigurator())
-        }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1440, height: 960)
-        .commands {
-            // The web UI owns navigation; drop the stock New Window command.
-            CommandGroup(replacing: .newItem) {}
-        }
     }
 }
 
-/// Applies the Electron window chrome: hidden inset titlebar with full-size content,
-/// transparent titlebar, and the themed background color instead of a white flash.
-struct WindowConfigurator: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { configure(view.window) }
-        return view
+/// Owns the main window. A SwiftUI WindowGroup silently stopped opening once the
+/// menu bar extra was added, and a closed window could never be reopened; an
+/// AppKit window is deterministic and `applicationShouldHandleReopen` restores it.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static weak var shared: AppDelegate?
+    private var mainWindow: NSWindow?
+    private var mainController: ShellController?
+
+    override init() { super.init(); Self.shared = self }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        showMainWindow()
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { configure(nsView.window) }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showMainWindow() }
+        return true
     }
 
-    private func configure(_ window: NSWindow?) {
-        guard let window else { return }
+    func showMainWindow() {
+        if let window = mainWindow {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let controller = ShellController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1440, height: 960),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false
+        )
+        window.title = "AetherOS"
+        window.minSize = NSSize(width: 900, height: 640)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.styleMask.insert(.fullSizeContentView)
-        window.isMovableByWindowBackground = false
-        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        window.backgroundColor = dark
-            ? NSColor(srgbRed: 0x0d / 255, green: 0x0f / 255, blue: 0x12 / 255, alpha: 1)
-            : .white
+        window.contentView = controller.webView
+        // The WKWebView starts at .zero: assigning it shrinks the window unless it is
+        // resized to the content rect and made to follow the window.
+        controller.webView.frame = window.contentLayoutRect
+        controller.webView.autoresizingMask = [.width, .height]
+        window.setContentSize(NSSize(width: 1440, height: 960))
+        window.center()
+        window.backgroundColor = NSColor.windowBackgroundColor
+        controller.load()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        mainController = controller
+        mainWindow = window
     }
 }
 
@@ -70,20 +86,6 @@ extension SwiftShellApp {
         let image = NSImage(contentsOf: url)
         image?.isTemplate = true
         return image
-    }
-}
-
-func focusMainWindow() {
-    DispatchQueue.main.async {
-        NSApp.activate(ignoringOtherApps: true)
-        (NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) }) ?? NSApp.windows.first)?.makeKeyAndOrderFront(nil)
-    }
-}
-
-struct ShellView: View {
-    var body: some View {
-        WebShellView()
-            .ignoresSafeArea()
     }
 }
 
@@ -210,21 +212,6 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {}
-}
-
-struct WebShellView: NSViewRepresentable {
-    func makeNSView(context: Context) -> WKWebView {
-        context.coordinator.controller.load()
-        return context.coordinator.controller.webView
-    }
-
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    final class Coordinator {
-        let controller = ShellController()
-    }
 }
 
 enum ShellPaths {
