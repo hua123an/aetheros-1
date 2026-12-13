@@ -16,7 +16,7 @@ import { requestCapabilityApproval, type JevApprovalHandler } from "./capability
 import { disposeMcpPool, loadMcpTools, resolveMcpTurnWaitMs } from "./mcp-tools.js";
 import { loadAetherPiModelConfig } from "./model-config.js";
 import { fingerprintAetherModelConfig } from "./pi-completion.js";
-import { DEFAULT_PI_RUN_BUDGET, enforceHardRunLimits, INTERACTIVE_RUN_MS, INTERACTIVE_RUN_TOKENS, MAX_INTERACTIVE_TOOL_CALLS, interactiveRunBudget, type PiRunBudget } from "./run-governance.js";
+import { DEFAULT_PI_RUN_BUDGET, enforceHardRunLimits, INTERACTIVE_RUN_MS, INTERACTIVE_RUN_TOKENS, MAX_INTERACTIVE_TOOL_CALLS, WORKER_BASE_BUDGET, WORKER_RUN_MS, WORKER_RUN_TOOL_CALLS, WORKER_RUN_TOKENS, interactiveRunBudget, type PiRunBudget } from "./run-governance.js";
 import { enforceProcessTreeCpuLimit, enforceProcessTreeRssLimit, signalProcessTree } from "./process-memory.js";
 import { signPiWorkerMessage, verifyPiWorkerMessage, type PiWorkerMessage, type PiWorkerToolDescriptor } from "./pi-worker-protocol.js";
 import type { PiSessionControl, PiTurnOptions } from "./pi.js";
@@ -894,8 +894,8 @@ async function runPiTurnWithReservedMemory(
 	try {
 		settingsSnapshot = await getAppSettings();
 		permissionMode = options.permissionMode ?? (settingsSnapshot.piPermissionMode === "workspace" ? "workspace" : "bypass");
-		const configured: PiRunBudget = { ...(category === "personal" ? interactiveRunBudget(settingsSnapshot) : DEFAULT_PI_RUN_BUDGET), ...options.budget };
-		budget = enforceHardRunLimits(configured, category === "personal" ? MAX_INTERACTIVE_TOOL_CALLS : DEFAULT_PI_RUN_BUDGET.maxToolCalls, category === "personal" ? INTERACTIVE_RUN_TOKENS : DEFAULT_PI_RUN_BUDGET.maxTotalTokens, category === "personal" ? INTERACTIVE_RUN_MS : DEFAULT_PI_RUN_BUDGET.maxDurationMs);
+		const configured: PiRunBudget = { ...(category === "personal" ? interactiveRunBudget(settingsSnapshot) : WORKER_BASE_BUDGET), ...options.budget };
+		budget = enforceHardRunLimits(configured, category === "personal" ? MAX_INTERACTIVE_TOOL_CALLS : WORKER_RUN_TOOL_CALLS, category === "personal" ? INTERACTIVE_RUN_TOKENS : WORKER_RUN_TOKENS, category === "personal" ? INTERACTIVE_RUN_MS : WORKER_RUN_MS);
 		const reserved = reservePiRunBudget(category, budget.maxTotalTokens);
 		if (!reserved.ok) throw new Error(reserved.reason);
 		reservation = reserved;

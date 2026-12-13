@@ -111,7 +111,11 @@ function buildPrompt(proposal: EvolutionProposalPayload["proposal"], riskClass: 
 		"硬性禁区(违反任何一条立即停止并报告,不要尝试绕过):",
 		forbidden,
 		"",
-		"验证门禁:实现完成后必须运行 yarn typecheck、yarn build、yarn test 三件套并全部通过;不要提交 git(留待人工 review 后合并)。",
+		...(riskClass === "observation"
+			? // Read-only analysis: the three-piece gate would burn budget on commands
+			  // the profile forbids anyway. Report findings instead.
+			  ["产出:报告发现与证据;不要运行 yarn 门禁(只读任务),不要提交 git。"]
+			: ["验证门禁:实现完成后必须运行 yarn typecheck、yarn build、yarn test 三件套并全部通过;不要提交 git(留待人工 review 后合并)。"]),
 	].join("\n");
 }
 
