@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { getAppSettings } from "../conversation-config.js";
 import { tryAutomaticToolApproval } from "../approval-policy.js";
 import { turnAuditEnabled, writeTurnAudit } from "./turn-audit.js";
-import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, digestActionArguments, registerMandateRevocationHandler, updateActionAuthorization } from "../authorization-ops.js";
+import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, digestActionArguments, registerMandateRevocationHandler, takeMandateRevocationReason, updateActionAuthorization } from "../authorization-ops.js";
 import { formatForegroundContext } from "../foreground-context.js";
 import { buildRuntimeContextAsync } from "../context-builder.js";
 import { finishMcpServerState, setMcpServerState } from "../mcp-config.js";
@@ -240,7 +240,17 @@ class PiWorkerHost {
 			case "mandate":
 				this.mandateId = message.mandateId;
 				this.unregisterMandateRevocation?.();
-				this.unregisterMandateRevocation = registerMandateRevocationHandler(message.mandateId, () => this.terminate(new Error("Execution mandate was revoked")));
+				this.unregisterMandateRevocation = registerMandateRevocationHandler(message.mandateId, () => {
+					const reason = takeMandateRevocationReason(message.mandateId) ?? "Execution mandate was revoked";
+					if (reason === "turn finished") {
+						// The turn already settled; closing the mandate afterwards must not
+						// surface an error that overwrites the real outcome.
+						this.close(); return;
+					}
+					this.terminate(new Error(reason === "daemon restarted"
+						? "Execution mandate revoked because the daemon restarted"
+						: `Execution mandate revoked (${reason})`));
+				});
 				return;
 			case "tool_call": {
 				const tool = this.tools.get(message.toolName);

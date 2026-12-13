@@ -308,6 +308,20 @@ export function assertActionAuthorizationExecutable(id: string): void {
 	} finally { db.close(); }
 }
 
+/** Why the mandate died, read by workers so the termination message is honest
+ * instead of always reading like a security revocation. */
+const mandateRevocationReasons = new Map<string, string>();
+
+export function setMandateRevocationReason(mandateId: string, reason: string): void {
+	mandateRevocationReasons.set(mandateId, reason);
+}
+
+export function takeMandateRevocationReason(mandateId: string): string | undefined {
+	const reason = mandateRevocationReasons.get(mandateId);
+	mandateRevocationReasons.delete(mandateId);
+	return reason;
+}
+
 export function registerMandateRevocationHandler(mandateId: string, handler: () => void): () => void {
 	const handlers = mandateRevocationHandlers.get(mandateId) ?? new Set<() => void>();
 	handlers.add(handler);
@@ -344,6 +358,7 @@ export function closeExecutionMandate(id: string, outcome: MandateOutcome): void
 		try { db.exec("ROLLBACK"); } catch { /* transaction may already be closed */ }
 		throw error;
 	} finally { db.close(); }
+	setMandateRevocationReason(id, outcome === "completed" ? "turn finished" : "mandate closed");
 	for (const mandateId of mandateIds) for (const handler of mandateRevocationHandlers.get(mandateId) ?? []) {
 		try { handler(); } catch { /* durable closure remains authoritative */ }
 	}
