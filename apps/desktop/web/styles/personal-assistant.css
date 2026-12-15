@@ -1624,6 +1624,13 @@ body,
 	padding: 16px 20px !important;
 }
 
+[data-theme="dark"] .personal-assistant-theme .reference-message-row.user .reference-user-card {
+	background: rgba(27, 44, 53, 0.82) !important;
+	border: 1px solid var(--glass-border) !important;
+	box-shadow: 0 7px 22px rgba(0, 0, 0, 0.18) !important;
+	color: var(--text) !important;
+}
+
 [data-theme="dark"] .personal-assistant-theme .reference-message-row.assistant .reference-assistant-card {
 	background: rgba(28, 47, 56, 0.54) !important;
 }
