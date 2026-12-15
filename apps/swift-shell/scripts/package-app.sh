@@ -90,5 +90,11 @@ if [ -n "$SIGN_ID" ]; then
 else
     codesign --force --deep --sign - "$APP"
 fi
+
+# TCC grants are keyed to the code requirement above; if it moved (different
+# identity, or an adhoc fallback) the old grants are dead weight and have to be
+# reset, otherwise the app silently loses screen recording / accessibility.
+sh "$SHELL_DIR/scripts/sync-tcc.sh" "$APP"
+
 echo "==> done: $APP"
 du -sh "$APP"
