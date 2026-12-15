@@ -2,7 +2,7 @@ import { access as fsAccess, mkdir as fsMkdir, readdir, readFile, realpath, stat
 import { constants as fsConstants } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
-import { createBashTool, createEditTool, createFindTool, createGrepTool, createLocalBashOperations, createLsTool, createReadTool, createWriteTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createBashTool, createEditTool, createFindTool, createGrepTool, createLocalBashOperations, createLsTool, createReadTool, createWriteTool, detectSupportedImageMimeTypeFromFile, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { checkJevCommand, checkJevFilePath } from "../jev-ops.js";
 import { recordJevAuditEvent } from "../jev-runtime.js";
 import { getBackgroundCommand, listBackgroundCommands, startBackgroundCommand } from "./background-bash.js";
@@ -276,6 +276,10 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 	const readTool = createReadTool(root, { operations: {
 		readFile: async (path) => await readFile(await safePath(path)),
 		access: async (path) => await fsAccess(await safePath(path)),
+		// Without this the SDK cannot tell an image from a text file: every image came
+		// back as raw bytes in a text block (observed in sessions), so vision never
+		// reached the model even though every model declares image input.
+		detectImageMimeType: detectSupportedImageMimeTypeFromFile,
 	} });
 	const writeTool = createWriteTool(root, { operations: {
 		mkdir: async (path) => {
