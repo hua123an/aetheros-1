@@ -1917,6 +1917,18 @@ body,
 	color: #bbd0d9 !important;
 }
 
+/* Hover/active hard-code a pale white glass; in dark that renders as a blank
+   pale pill (observed on the voice button). Dark uses the glass surface. */
+[data-theme="dark"] .personal-assistant-theme .pa-header-icon-btn:hover,
+[data-theme="dark"] .personal-assistant-theme .pa-header-icon-btn.active {
+	background: rgba(59, 103, 108, 0.46) !important;
+	color: #91e0d7 !important;
+}
+
+[data-theme="dark"] .personal-assistant-theme .pa-header-icon-btn:focus-visible {
+	background: rgba(59, 103, 108, 0.46) !important;
+}
+
 /* A restrained ink surface separates executable text from the glass message
    card and keeps long snippets readable without turning the whole reply white. */
 .personal-assistant-theme .md-code-block {
