@@ -76,6 +76,19 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP"
+# A stable signing identity matters:adhoc re-signs produce a different code
+# requirement on every build, and macOS invalidates previously granted TCC
+# permissions (screen recording / accessibility / automation) whenever the
+# requirement changes — the user re-approves every redeploy. Prefer the
+# Apple Development certificate when present, else adhoc.
+SIGN_ID=""
+if ID=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^  [0-9]*) \([A-F0-9]\{40\}\) "Apple Development.*/\1/p' | head -1); then
+    SIGN_ID="$ID"
+fi
+if [ -n "$SIGN_ID" ]; then
+    codesign --force --deep --sign "$SIGN_ID" "$APP"
+else
+    codesign --force --deep --sign - "$APP"
+fi
 echo "==> done: $APP"
 du -sh "$APP"
