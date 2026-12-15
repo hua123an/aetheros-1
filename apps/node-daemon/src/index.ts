@@ -2906,6 +2906,10 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 async function main(): Promise<void> {
 	installProviderStreamTrace();
 	await initializeNodeDatabase();
+	// The synthesized-skill root is registered as an additional skill path for every
+	// session, but it is only created lazily on first save — without it Pi's resource
+	// loader emits "skill path does not exist" on every session load.
+	await mkdir(join(dataDir, "memories", "skills"), { recursive: true, mode: 0o700 }).catch(() => {});
 	try {
 		const mcpImport = await importPiMcpConfiguration();
 		if (mcpImport.imported.length > 0) console.log(`[mcp] adopted ${mcpImport.imported.length} server(s) from agent/mcp.json: ${mcpImport.imported.join(", ")}`);
