@@ -456,8 +456,12 @@ export function App() {
 			return;
 		}
 		runningToolsInstanceIdRef.current = undefined;
+		// Only the RUNNING cards go now. The settled ones must survive their
+		// 2.5s TTL: dropping them here collapses the thread right at settlement,
+		// and the clamp-scroll fires before the ResizeObserver refreshes its
+		// height snapshot — the follow logic misreads it as the user scrolling
+		// up, and the view never jumps to the latest message.
 		applySession({ type: "tools-clear" });
-		applySession({ type: "clear-settled" });
 	}, [applySession]);
 	/**
 	 * Drop every local "this turn is running" marker for one instance. The daemon
