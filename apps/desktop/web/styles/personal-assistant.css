@@ -1148,13 +1148,33 @@ body,
     flex: 0 0 46px;
     height: 46px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    /* The center cell (scene stepper) must be able to SHRINK: `auto` lets a long
+       scene title push the filmstrip over the side columns and the 记录 tab. */
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
     align-items: center;
     gap: 12px;
     padding: 0 14px;
     border-bottom: 1px solid var(--border);
     background: var(--bg);
     -webkit-app-region: drag;
+}
+
+/* The embedded filmstrip caps itself to the center cell and its active title
+   ellipsizes instead of overflowing over the toolbar tabs. */
+.pa-unified-chat-header .pa-unified-header-center {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+}
+.pa-unified-chat-header .ls-filmstrip-bar.is-header-embedded {
+    max-width: 100%;
+    overflow: hidden;
+}
+.pa-unified-chat-header .ls-filmstrip-track {
+    overflow: hidden;
+}
+.pa-unified-chat-header .ls-scene-pill.active .ls-scene-title {
+    max-width: 220px;
 }
 .pa-unified-header-left {
     justify-self: start;
