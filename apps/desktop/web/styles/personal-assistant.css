@@ -1148,9 +1148,10 @@ body,
     flex: 0 0 46px;
     height: 46px;
     display: grid;
-    /* The center cell (scene stepper) must be able to SHRINK: `auto` lets a long
-       scene title push the filmstrip over the side columns and the 记录 tab. */
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+    /* The center cell (scene stepper) must be capped at its 1fr share: `auto`
+       max-sizes to content, so a long scene title pushed the filmstrip across
+       the whole header, covering the side columns and the record tab. */
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
     align-items: center;
     gap: 12px;
     padding: 0 14px;
