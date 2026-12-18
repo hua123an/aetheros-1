@@ -6,7 +6,7 @@ import { createBashTool, createEditTool, createFindTool, createGrepTool, createL
 import { checkJevCommand, checkJevFilePath } from "../jev-ops.js";
 import { recordJevAuditEvent } from "../jev-runtime.js";
 import { getBackgroundCommand, listBackgroundCommands, startBackgroundCommand } from "./background-bash.js";
-import { assertActionAuthorizationExecutable, assertTargetContentFresh, authorizeAction, digestActionArguments, readTargetContentHash, updateActionAuthorization, writeFileSnapshot } from "../authorization-ops.js";
+import { assertActionAuthorizationExecutable, assertTargetContentFresh, authorizeAction, claimActionAuthorizationExecutable, digestActionArguments, readTargetContentHash, updateActionAuthorization, writeFileSnapshot } from "../authorization-ops.js";
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_LIST_ENTRIES = 200;
@@ -16,6 +16,69 @@ const MAX_SEARCH_RESULTS = 100;
 const MAX_COMMAND_CAPTURE_BYTES = 1024 * 1024;
 const COMMAND_OUTPUT_TRUNCATION_MARKER = Buffer.from("\n[command output truncated at 1 MiB]\n");
 const localBashOperations = createLocalBashOperations();
+
+function splitDiffLines(value: string): string[] {
+	if (value === "") return [];
+	return value.endsWith("\n") ? value.slice(0, -1).split("\n") : value.split("\n");
+}
+
+/** Build a compact decision brief for a file mutation approval card. */
+async function summarizeFileMutation(path: string, newContent: string, oldHash: string | null): Promise<Record<string, unknown>> {
+	const existed = oldHash !== null;
+	const newLines = splitDiffLines(newContent);
+	const summary: Record<string, unknown> = { existed, newContentHash: digestActionArguments(newContent), newLineCount: newLines.length };
+	let oldContent: string | null = null;
+	if (existed) {
+		try {
+			const info = await stat(path);
+			if (info.isFile() && info.size <= MAX_FILE_BYTES) oldContent = await readFile(path, "utf8");
+		} catch { /* file vanished between hash and summary; freshness check will decide */ }
+	}
+	if (!existed || oldContent === null) {
+		const preview = newLines.slice(0, 12).map((line) => `+${line}`).join("\n").slice(0, 1200);
+		return { ...summary, additions: newLines.length, deletions: 0, diffPreview: preview };
+	}
+	const oldLines = splitDiffLines(oldContent);
+	let start = 0;
+	while (start < oldLines.length && start < newLines.length && oldLines[start] === newLines[start]) start += 1;
+	let oldEnd = oldLines.length;
+	let newEnd = newLines.length;
+	while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) { oldEnd -= 1; newEnd -= 1; }
+	const oldMid = oldLines.slice(start, oldEnd);
+	const newMid = newLines.slice(start, newEnd);
+	let additions = newMid.length;
+	let deletions = oldMid.length;
+	let previewLines: string[] = [];
+	if (oldMid.length > 0 && newMid.length > 0 && oldMid.length <= 400 && newMid.length <= 400) {
+		const n = oldMid.length;
+		const m = newMid.length;
+		const table = new Uint16Array((n + 1) * (m + 1));
+		for (let i = n - 1; i >= 0; i -= 1) {
+			for (let j = m - 1; j >= 0; j -= 1) {
+				table[i * (m + 1) + j] = oldMid[i] === newMid[j]
+					? table[(i + 1) * (m + 1) + (j + 1)] + 1
+					: Math.max(table[(i + 1) * (m + 1) + j], table[i * (m + 1) + (j + 1)]);
+			}
+		}
+		let i = 0;
+		let j = 0;
+		additions = 0;
+		deletions = 0;
+		while (i < n && j < m) {
+			if (oldMid[i] === newMid[j]) { i += 1; j += 1; }
+			else if (table[(i + 1) * (m + 1) + j] >= table[i * (m + 1) + (j + 1)]) { deletions += 1; previewLines.push(`-${oldMid[i]}`); i += 1; }
+			else { additions += 1; previewLines.push(`+${newMid[j]}`); j += 1; }
+		}
+		while (i < n) { deletions += 1; previewLines.push(`-${oldMid[i]}`); i += 1; }
+		while (j < m) { additions += 1; previewLines.push(`+${newMid[j]}`); j += 1; }
+	} else {
+		previewLines = [...oldMid.slice(0, 6).map((line) => `-${line}`), ...newMid.slice(0, 6).map((line) => `+${line}`)];
+	}
+	const diffPreview = previewLines.length > 16
+		? `${previewLines.slice(0, 16).join("\n")}\n… (${previewLines.length - 16} more changed lines)`
+		: previewLines.join("\n");
+	return { ...summary, additions, deletions, diffPreview: diffPreview.slice(0, 1200) };
+}
 
 /** Bound both streamed command updates and the final text returned to Pi. */
 export function createBoundedCommandOutputCapture(maxBytes = MAX_COMMAND_CAPTURE_BYTES) {
@@ -248,13 +311,16 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 			}
 			if (verdict.action === "require_confirmation") {
 				await recordJevAuditEvent("confirmation_required", safe, verdict.reasons.join("; "), { toolName: action, risk: verdict.risk_score });
-				const approved = requestApproval ? await requestApproval({ authorizationId: authorization.authorizationId, toolName: action, prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { path }, allowRemember: verdict.allowRemember, requiresUserConfirmation: verdict.requiresUserConfirmation }) : false;
+				const approvalArguments = captureContent
+					? { path, operation: action, ...(await summarizeFileMutation(safe, args, targetContentHash ?? null)) }
+					: { path };
+				const approved = requestApproval ? await requestApproval({ authorizationId: authorization.authorizationId, toolName: action, prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: approvalArguments, allowRemember: verdict.allowRemember, requiresUserConfirmation: verdict.requiresUserConfirmation }) : false;
 				if (approved) await recordJevAuditEvent("confirmation_approved", safe, "User approved the file mutation", { toolName: action });
 				if (!approved) { decision = "denied"; throw new Error(`Jev SafetyGate confirmation was denied or unavailable: ${verdict.reasons.join("; ")}`); }
 				decision = "approved";
 			}
 			updateActionAuthorization(authorization.authorizationId, decision, decision === "approved" ? "Mandate, grant, and user approval accepted" : "Mandate and grant accepted");
-			assertActionAuthorizationExecutable(authorization.authorizationId);
+			claimActionAuthorizationExecutable(authorization.authorizationId);
 			// Approval may take arbitrarily long. Re-resolve the path immediately before
 			// the side effect so a workspace directory replaced with an external symlink
 			// during that wait cannot redirect the authorized write outside the grant.
@@ -339,14 +405,14 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 				if (verdict.action === "require_confirmation") {
 					await recordJevAuditEvent("confirmation_required", command, verdict.reasons.join("; "), { toolName: "bash_background", risk: verdict.risk_score });
 					const approved = requestApproval ? await requestApproval({
-						authorizationId: authorization.authorizationId, toolName: "bash_background", prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { command }, allowRemember: verdict.allowRemember, requiresUserConfirmation: verdict.requiresUserConfirmation,
+						authorizationId: authorization.authorizationId, toolName: "bash_background", prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { command, cwd: workingDirectory }, allowRemember: verdict.allowRemember, requiresUserConfirmation: verdict.requiresUserConfirmation,
 					}) : false;
 					if (!approved) { decision = "denied"; throw new Error("Confirmation was declined"); }
 					decision = "approved";
 					await recordJevAuditEvent("confirmation_approved", command, "User approved the background command", { toolName: "bash_background" });
 				}
 				updateActionAuthorization(authorization.authorizationId, decision, decision === "approved" ? "Mandate, grant, and user approval accepted" : "Mandate and grant accepted");
-				assertActionAuthorizationExecutable(authorization.authorizationId);
+				claimActionAuthorizationExecutable(authorization.authorizationId);
 				const job = await startBackgroundCommand({ command, cwd: workingDirectory });
 				updateActionAuthorization(authorization.authorizationId, "succeeded", `Background command ${job.id} started`);
 				return toolResult(`Background command started as job ${job.id}. It is detached from this turn and still runs if you stop or switch conversations. Poll it with bash_status(jobId="${job.id}").`);
@@ -425,7 +491,7 @@ export async function executeGatedCommand(
 	}
 	if (verdict.action === "require_confirmation") {
 		await recordJevAuditEvent("confirmation_required", command, verdict.reasons.join("; "), { toolName: "bash", risk: verdict.risk_score });
-		const approved = options.requestApproval ? await options.requestApproval({ authorizationId: authorization.authorizationId, toolName: "bash", prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { command }, allowRemember: verdict.allowRemember, requiresUserConfirmation: verdict.requiresUserConfirmation }) : false;
+		const approved = options.requestApproval ? await options.requestApproval({ authorizationId: authorization.authorizationId, toolName: "bash", prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { command, cwd: workingDirectory, timeoutSeconds: clampBashTimeout(options.timeoutSeconds) }, allowRemember: verdict.allowRemember, requiresUserConfirmation: verdict.requiresUserConfirmation }) : false;
 		if (approved) await recordJevAuditEvent("confirmation_approved", command, "User approved the command", { toolName: "bash" });
 		if (!approved) { decision = "denied"; throw new Error(`Jev SafetyGate confirmation was denied or unavailable: ${verdict.reasons.join("; ")}`); }
 		decision = "approved";
@@ -438,7 +504,7 @@ export async function executeGatedCommand(
 		if (verdict.action === "deny" || verdict.action === "require_confirmation" || verdict.action === "modify_command") { decision = "denied"; throw new Error(`Jev SafetyGate blocked the adjusted command: ${verdict.action === "deny" ? verdict.reason : verdict.action === "require_confirmation" ? verdict.reasons.join("; ") : "repeated command modification"}`); }
 	}
 	updateActionAuthorization(authorization.authorizationId, decision, decision === "approved" ? "Mandate, grant, and user approval accepted" : "Mandate and grant accepted");
-	assertActionAuthorizationExecutable(authorization.authorizationId);
+	claimActionAuthorizationExecutable(authorization.authorizationId);
 	if (await realpath(workingDirectory) !== workingDirectory) throw new Error("Working directory changed after authorization");
 	const capture = createBoundedCommandOutputCapture();
 	const onData = (chunk: Buffer) => capture.write(chunk, options.onData);

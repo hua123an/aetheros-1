@@ -333,6 +333,12 @@
 	word-break: break-word;
 	font: 12px/1.5 var(--mono);
 }
+.jev-confirmation-diff {
+	margin: 6px 0 0;
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: var(--bg-elevated2, rgba(148, 163, 184, 0.14));
+}
 .jev-confirmation-actions button {
 	min-height: 34px;
 	padding: 6px 12px;

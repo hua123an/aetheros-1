@@ -644,6 +644,13 @@ const NODE_MIGRATIONS: NodeMigration[] = [{
 		ensureColumn(db, "action_authorizations", "target_content_hash", "TEXT");
 		ensureColumn(db, "action_authorizations", "snapshot_path", "TEXT");
 	},
+}, {
+	version: 27,
+	name: "approval_consumption_and_remember_ttl",
+	apply(db) {
+		ensureColumn(db, "action_authorizations", "consumed_at", "TEXT");
+		ensureColumn(db, "remembered_tool_approvals", "expires_at", "TEXT");
+	},
 }];
 
 /** Create the legacy-compatible SQLite schema before daemon workers touch storage. */

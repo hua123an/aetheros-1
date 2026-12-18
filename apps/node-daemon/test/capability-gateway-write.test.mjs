@@ -66,11 +66,22 @@ test("write executes when the target is unchanged, records hash and snapshot", a
 		await initializeNodeDatabase();
 		await settings.updateAppSettings({ jev: { defenseMode: "confirm_all" } });
 		const mandateId = await security.beginExecutionMandate({ source: "test-write", cwd: workspace, objective: "write a workspace file", codingMode: true });
-		const tools = await gateway.createPiCodingCapabilityTools(await realpath(workspace), mandateId, async () => true);
+		const approvalRequests = [];
+		const tools = await gateway.createPiCodingCapabilityTools(await realpath(workspace), mandateId, async (request) => {
+			approvalRequests.push(request);
+			return true;
+		});
 		const write = tools.find((tool) => tool.name === "write");
 		assert.ok(write);
-		await write.execute("call-ok", { path: "config/.zshrc", content: "after" });
-		assert.equal(await readFile(target, "utf8"), "after");
+		await write.execute("call-ok", { path: "config/.zshrc", content: "after\nline two" });
+		assert.equal(approvalRequests.length, 1);
+		assert.ok(String(approvalRequests[0].arguments.path).endsWith("config/.zshrc"));
+		assert.equal(approvalRequests[0].arguments.existed, true);
+		assert.equal(approvalRequests[0].arguments.deletions, 1);
+		assert.equal(approvalRequests[0].arguments.additions, 2);
+		assert.match(approvalRequests[0].arguments.diffPreview, /-before/);
+		assert.match(approvalRequests[0].arguments.diffPreview, /\+after/);
+		assert.equal(await readFile(target, "utf8"), "after\nline two");
 		const db = new DatabaseSync(paths.databasePath);
 		const row = db.prepare("SELECT state, target_content_hash AS hash, snapshot_path AS snapshot FROM action_authorizations WHERE action='write_file' ORDER BY requested_at DESC LIMIT 1").get();
 		db.close();

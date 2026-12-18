@@ -24,6 +24,40 @@ const DESTRUCTIVE_VERBS = /\b(sudo\s+)?(rm|mv|launchctl|crontab|kill|pkill|dd|mk
 const PATH_NOISE = /^\/(?:dev\/null|usr\/bin\/env|bin\/(?:ba)?sh|usr\/(?:local\/)?bin)$/;
 const PATH_PATTERN = /(?:~\/|\/Users\/[\w.-]+\/|\/(?:Library|tmp|etc|var|private|opt|Applications)\b)[^\s"';|)&<>]*/g;
 
+interface FileChangeBrief {
+	operation?: string;
+	existed?: boolean;
+	additions?: number;
+	deletions?: number;
+	diffPreview?: string;
+	newContentHash?: string;
+}
+
+function fileChangeBrief(value: unknown): (FileChangeBrief & { path: string }) | null {
+	if (value === null || typeof value !== "object") return null;
+	const record = value as Record<string, unknown>;
+	if (typeof record.path !== "string" || typeof record.diffPreview !== "string") return null;
+	return {
+		path: record.path,
+		operation: typeof record.operation === "string" ? record.operation : undefined,
+		existed: typeof record.existed === "boolean" ? record.existed : undefined,
+		additions: typeof record.additions === "number" ? record.additions : undefined,
+		deletions: typeof record.deletions === "number" ? record.deletions : undefined,
+		diffPreview: record.diffPreview,
+		newContentHash: typeof record.newContentHash === "string" ? record.newContentHash : undefined,
+	};
+}
+
+function formatRemaining(ms: number): string {
+	const seconds = Math.max(0, Math.ceil(ms / 1000));
+	if (seconds < 60) return `${seconds} 秒`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return `${hours} 小时 ${minutes % 60} 分`;
+	return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
+}
+
 function shortenHome(path: string): string {
 	return path.replace(/^\/Users\/[^/]+/, "~").replace(/["'`,;)\]]+$/, "");
 }
@@ -106,15 +140,26 @@ export function JevConfirmationCard({ request, busy, now, onRespond }: {
 	const args = formatArguments(request.arguments);
 	const command = commandArguments(request.arguments);
 	const insight = command ? analyzeCommand(command) : null;
+	const fileChange = fileChangeBrief(request.arguments);
 	const badge = riskBadge(request.riskScore);
 	const expired = request.expiresAt <= now;
 	return <section className="jev-confirmation-card" role="alertdialog" aria-modal="false" aria-labelledby={`jev-title-${request.requestId}`}>
 		<div className="jev-confirmation-heading">
 			<strong id={`jev-title-${request.requestId}`}>Jev 安全确认</strong>
 			<span className={badge.className}>{badge.label}</span>
-			<span>剩余 {Math.max(0, Math.ceil((request.expiresAt - now) / 1000))} 秒</span>
+			<span>剩余 {formatRemaining(request.expiresAt - now)}</span>
 		</div>
 		<p>{request.prompt}</p>
+		{fileChange && <div className="jev-confirmation-insight">
+			<span className="jev-confirmation-label">文件变更</span>
+			<div className="jev-confirmation-paths">
+				<code>{fileChange.path}</code>
+				<span>{fileChange.existed === false ? "新建文件" : fileChange.operation === "edit_file" ? "编辑文件" : "覆盖写入"}</span>
+				{typeof fileChange.additions === "number" && <span>+{fileChange.additions}</span>}
+				{typeof fileChange.deletions === "number" && <span>-{fileChange.deletions}</span>}
+			</div>
+			{fileChange.diffPreview && <pre className="jev-confirmation-diff">{fileChange.diffPreview}</pre>}
+		</div>}
 		{insight && insight.phases.length > 0 && <div className="jev-confirmation-insight">
 			<span className="jev-confirmation-label">意图</span>
 			<ol>{insight.phases.map((phase, index) => <li key={`phase-${index}`}>{phase}</li>)}</ol>
@@ -133,11 +178,11 @@ export function JevConfirmationCard({ request, busy, now, onRespond }: {
 			<summary>{insight ? `查看完整命令（${insight.lineCount} 行）` : "查看本次操作参数"}</summary>
 			<pre>{command ?? (args.length > 4000 ? `${args.slice(0, 4000)}\n…（已截断）` : args)}</pre>
 		</details>
-		<p>{request.allowRemember === false ? "此操作涉及磁盘、系统或项目外数据，需要本次明确确认。" : "长期允许按工具和发起操作的工作区保存，重启后继续生效。"}</p>
+		<p>{request.allowRemember === false ? "此操作涉及磁盘、系统或项目外数据，需要本次明确确认。" : "长期允许仅保存 24 小时：shell 按具体命令、文件写入按目录生效，重启后仍有效。"}</p>
 		<div className="jev-confirmation-actions">
 			<button type="button" disabled={busy} onClick={() => onRespond(false)}>拒绝</button>
 			<button type="button" className="primary" disabled={busy || expired} onClick={() => onRespond(true)}>允许这一次</button>
-			{request.allowRemember !== false && <button type="button" disabled={busy || expired} onClick={() => onRespond(true, true)}>以后都允许此工具</button>}
+			{request.allowRemember !== false && <button type="button" disabled={busy || expired} onClick={() => onRespond(true, true)}>以后允许此操作</button>}
 		</div>
 	</section>;
 }
