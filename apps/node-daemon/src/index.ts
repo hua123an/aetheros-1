@@ -15,7 +15,7 @@ import { initializeNodeDatabase, pruneMaintenanceTables, pruneStaleRunArtifacts 
 import { deleteMcpServer, importPiMcpConfiguration, listMcpServerConfigs, readMcpConfigurationText, saveMcpConfigurationText, setMcpServerEnabled, upsertMcpServer } from "./mcp-config.js";
 import { appAuthorizationStatus, appMcpMount, appOAuthRedirectUri, appRemoteMount, authorizeRemoteApp, beginAppAuthorization, disconnectApp, listAppCatalog, saveAppCredentials, saveAppToken, saveMailboxAccount, setAppMountHandlers, setLegacyAppReader } from "./app-auth.js";
 import { admitGatewayExecution, attachGatewayExecutionMandate, finishGatewayExecution, getGatewayExecution, listGatewayExecutions, recoverInterruptedGatewayExecutions, type GatewayExecution } from "./gateway-execution-ops.js";
-import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, createSecurityApprovalRequest, digestActionArguments, finishSecurityApprovalRequest, listCapabilitySecurityRecords, recoverInterruptedMandates, registerMandateRevocationHandler, revokeCapabilityGrant, updateActionAuthorization } from "./authorization-ops.js";
+import { APPROVAL_TTL_MS, assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, createSecurityApprovalRequest, digestActionArguments, extendMandateForAuthorization, finishSecurityApprovalRequest, getApprovalRequest, listCapabilitySecurityRecords, listPendingApprovalRequests, recoverInterruptedMandates, registerMandateRevocationHandler, reuseDurableApproval, revokeCapabilityGrant, updateActionAuthorization, type DurableApproval } from "./authorization-ops.js";
 import { createWorldIdentityLink, deleteWorldRetentionPolicy, getWorldEntity, getWorldLiveSnapshot, listRuntimeEvents, listWorkspaceWorldSummaries, listWorldObservations, listWorldRetentionPolicies, pruneExpiredWorldObservations, recordWorldObservation, revokeWorldIdentityLink, upsertWorldRetentionPolicy, worldEntityIdFor } from "./world-model-ops.js";
 import { refreshWorldSensorsNow, startWorldSensors } from "./world-sensors.js";
 import { clearRememberedToolApprovals } from "./authorization-ops.js";
@@ -259,10 +259,26 @@ async function requestJevApproval(sessionId: string, request: JevApprovalRequest
 	const automatic = await tryAutomaticToolApproval(request, sessionId);
 	if (signal.aborted) return false;
 	if (automatic !== undefined) return automatic;
+	// A resumed turn re-issues the same call under a fresh mandate: reuse the
+	// human decision (exact session + tool + arguments digest) instead of asking again.
+	if (reuseDurableApproval(request.authorizationId, sessionId, request.toolName)) return true;
 	const requestId = randomUUID();
-	const approvalTimeoutMs = 60_000;
+	// Human decisions outlive turns by default (24h); deployments may shorten or
+	// lengthen the wait with `approval.ttlMs`, bounded to one week.
+	const approvalSettings = (await getAppSettings()).approval as Record<string, unknown> | undefined;
+	const configuredTtl = typeof approvalSettings?.ttlMs === "number" && Number.isFinite(approvalSettings.ttlMs) ? approvalSettings.ttlMs : APPROVAL_TTL_MS;
+	const approvalTimeoutMs = Math.max(1_000, Math.min(configuredTtl, 7 * 24 * 60 * 60 * 1000));
 	const expiresAt = new Date(Date.now() + approvalTimeoutMs).toISOString();
-	createSecurityApprovalRequest({ id: requestId, authorizationId: request.authorizationId, sessionId, toolName: request.toolName, prompt: request.prompt, riskScore: request.riskScore, expiresAt });
+	// Waiting for the human is a legal task state that may outlive the mandate's
+	// default TTL; keep the waiting mandate (and its grants) alive until the deadline.
+	extendMandateForAuthorization(request.authorizationId, expiresAt);
+	createSecurityApprovalRequest({
+		id: requestId, authorizationId: request.authorizationId, sessionId, toolName: request.toolName,
+		prompt: request.prompt, riskScore: request.riskScore, expiresAt,
+		argumentsJson: JSON.stringify(request.arguments ?? null),
+		reasonsJson: JSON.stringify(request.reasons ?? []),
+		resumePayloadJson: JSON.stringify({ authorizationId: request.authorizationId, toolName: request.toolName }),
+	});
 	return new Promise((resolve) => {
 		let settled = false;
 		const finish = (approved: boolean, state: "approved" | "denied" | "expired" = approved ? "approved" : "denied", remember = false) => {
@@ -282,10 +298,9 @@ async function requestJevApproval(sessionId: string, request: JevApprovalRequest
 			}
 		};
 		const onAbort = () => finish(false, "expired");
-		const timer = setTimeout(() => {
-			finish(false, "expired");
-			controller.abort(new Error("审批等待超过 60 秒，操作未执行，本轮已停止。"));
-		}, approvalTimeoutMs);
+		// The deadline ends the wait, not the turn: the tool call reports a denial and
+		// the model can decide what to do next. Only an explicit stop aborts the turn.
+		const timer = setTimeout(() => { finish(false, "expired"); }, approvalTimeoutMs);
 		const event = {
 			type: "jev_confirmation_requested", requestId, toolName: request.toolName,
 			prompt: request.prompt, reasons: request.reasons, arguments: request.arguments,
@@ -301,9 +316,97 @@ async function requestJevApproval(sessionId: string, request: JevApprovalRequest
 
 function respondToJevApproval(sessionId: string, requestId: string, approved: boolean, remember = false): boolean {
 	const pending = pendingJevApprovals.get(requestId);
-	if (!pending || pending.sessionId !== sessionId) return false;
-	pending.resolve(approved, remember);
-	return true;
+	if (pending) {
+		if (pending.sessionId !== sessionId) return false;
+		pending.resolve(approved, remember);
+		return true;
+	}
+	// The waiting turn may be gone (daemon restart, dropped worker): the decision is
+	// durable, so record it and resume the task from its journal checkpoint.
+	const durable = getApprovalRequest(requestId);
+	if (!durable || durable.sessionId !== sessionId || durable.state !== "pending") return false;
+	const persisted = finishSecurityApprovalRequest(requestId, approved ? "approved" : "denied", remember);
+	emitSessionEvent(sessionId, { type: "jev_confirmation_resolved", requestId, state: !persisted ? "expired" : approved ? "approved" : "denied" });
+	if (approved && persisted) void resumeSuspendedApproval(requestId);
+	return persisted;
+}
+
+function durableApprovalEvent(approval: DurableApproval): Record<string, unknown> {
+	let argumentsValue: unknown = null;
+	try { argumentsValue = approval.argumentsJson ? JSON.parse(approval.argumentsJson) : null; } catch { argumentsValue = approval.argumentsJson; }
+	let reasons: unknown = [];
+	try { reasons = approval.reasonsJson ? JSON.parse(approval.reasonsJson) : []; } catch { reasons = []; }
+	return {
+		type: "jev_confirmation_requested", requestId: approval.requestId, toolName: approval.toolName,
+		prompt: approval.prompt, reasons, arguments: argumentsValue, allowRemember: true,
+		riskScore: approval.riskScore, expiresAt: approval.expiresAt, sessionId: approval.sessionId,
+	};
+}
+
+/** Live approvals first, then durable ones the process no longer holds in memory. */
+function collectPendingApprovalEvents(scope?: string): Array<Record<string, unknown>> {
+	const now = Date.now();
+	const events: Array<Record<string, unknown>> = [...pendingJevApprovals.values()]
+		.filter((approval) => {
+			if (scope && approval.sessionId !== scope) return false;
+			const expiresAt = typeof (approval.event as { expiresAt?: unknown }).expiresAt === "string" ? Date.parse((approval.event as { expiresAt: string }).expiresAt) : Number.NaN;
+			return Number.isFinite(expiresAt) && expiresAt > now;
+		})
+		.map((approval) => ({ ...(approval.event as Record<string, unknown>), sessionId: approval.sessionId }));
+	const seen = new Set(events.map((event) => event.requestId));
+	for (const approval of listPendingApprovalRequests(scope)) {
+		if (!seen.has(approval.requestId)) events.push(durableApprovalEvent(approval));
+	}
+	return events;
+}
+
+/**
+ * Append honest tool results for trailing tool calls the journal never answered.
+ * A turn that stopped while waiting for approval leaves the call without a result,
+ * and every provider rejects that transcript on the next request.
+ */
+async function repairDanglingToolCalls(sessionId: string): Promise<void> {
+	const history = await readAgentHistory(sessionId);
+	const answered = new Set<string>();
+	for (const message of history) {
+		const record = message as unknown as Record<string, unknown>;
+		if (record.role === "toolResult" && typeof record.toolCallId === "string") answered.add(record.toolCallId);
+	}
+	for (let i = history.length - 1; i >= 0; i -= 1) {
+		const record = history[i] as unknown as Record<string, unknown>;
+		if (record.role === "user" || record.role === "toolResult") break;
+		if (record.role !== "assistant" || !Array.isArray(record.content)) continue;
+		for (const block of record.content) {
+			const call = block as Record<string, unknown>;
+			if ((call.type !== "toolCall" && call.type !== "tool_use") || typeof call.id !== "string" || answered.has(call.id)) continue;
+			await appendAgentMessage(sessionId, {
+				role: "toolResult", toolCallId: call.id, toolName: typeof call.name === "string" ? call.name : "tool",
+				content: [{ type: "text", text: "This call waited for user approval and did not execute. The user has since approved it; retry the same call if it is still needed." }],
+				isError: true, timestamp: Date.now(),
+			} as unknown as AgentMessage);
+			answered.add(call.id);
+		}
+	}
+}
+
+async function resumeSuspendedApproval(requestId: string): Promise<void> {
+	const approval = getApprovalRequest(requestId);
+	if (!approval || approval.state !== "approved") return;
+	const session = (await readSessions()).find((item) => item.sessionId === approval.sessionId);
+	if (!session) return;
+	if (activeTurns.has(approval.sessionId) || activeDispatches.has(approval.sessionId)) return;
+	await repairDanglingToolCalls(approval.sessionId);
+	const history = await readAgentHistory(approval.sessionId);
+	const prompt = `[系统] 用户已批准之前挂起的工具调用：${approval.toolName}（参数摘要 ${approval.argumentsDigest.slice(0, 12)}）。请继续完成原任务；如需再次执行该操作，请原样重试同一调用（参数保持一致），系统会直接放行，不会再次询问。`;
+	const submissionId = randomUUID();
+	try {
+		admitConversationSubmission({ sessionId: approval.sessionId, submissionId, payloadDigest: createHash("sha256").update(prompt).digest("hex") });
+		setConversationSubmissionStatus(approval.sessionId, submissionId, "running");
+		await resumeInterruptedConversationSubmission(approval.sessionId, submissionId, prompt, [], history);
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		emitSessionEvent(approval.sessionId, { type: "pi_error", message: `审批已通过，但恢复任务失败：${reason}` });
+	}
 }
 
 function orderTaskSteps(value: unknown): TaskStepDefinition[] {
@@ -1407,10 +1510,10 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 				const name = typeof op?.name === "string" ? op.name : typeof op?.method === "string" ? op.method : "";
 				switch (name) {
 					case "jev_pending_confirmations":
-						respond(socket, id, { confirmations: [...pendingJevApprovals.entries()].map(([requestId, pending]) => ({
-							sessionId: pending.sessionId,
-							requestId,
-							event: pending.event,
+						respond(socket, id, { confirmations: collectPendingApprovalEvents().map(({ sessionId, ...event }) => ({
+							sessionId,
+							requestId: event.requestId,
+							event,
 						})) });
 						break;
 					case "predict_next_message":
@@ -2225,14 +2328,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						// socket). The UI polls this so a pending confirmation never blocks a turn
 						// invisibly.
 						const scope = typeof op.instanceId === "string" && op.instanceId.trim() ? op.instanceId.trim() : undefined;
-						const now = Date.now();
-						const approvals = [...pendingJevApprovals.values()]
-							.filter((approval) => !scope || approval.sessionId === scope)
-							.map((approval): Record<string, unknown> => ({ ...(approval.event as Record<string, unknown>), sessionId: approval.sessionId }))
-							.filter((approval) => {
-								const expiresAt = typeof approval.expiresAt === "string" ? Date.parse(approval.expiresAt) : Number.NaN;
-								return Number.isFinite(expiresAt) && expiresAt > now;
-							});
+						const approvals = collectPendingApprovalEvents(scope);
 						respond(socket, id, {
 							approvals,
 							diagnostics: {

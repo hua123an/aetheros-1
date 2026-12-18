@@ -651,6 +651,19 @@ const NODE_MIGRATIONS: NodeMigration[] = [{
 		ensureColumn(db, "action_authorizations", "consumed_at", "TEXT");
 		ensureColumn(db, "remembered_tool_approvals", "expires_at", "TEXT");
 	},
+}, {
+	version: 28,
+	name: "durable_approval_inbox",
+	apply(db) {
+		// Human decisions outlive the turn that asked for them: the card must be
+		// renderable after a UI reconnect or a daemon restart, and an approved
+		// decision must be consumable once by the resumed turn.
+		ensureColumn(db, "security_approval_requests", "prompt", "TEXT");
+		ensureColumn(db, "security_approval_requests", "arguments_json", "TEXT");
+		ensureColumn(db, "security_approval_requests", "reasons_json", "TEXT");
+		ensureColumn(db, "security_approval_requests", "resume_payload_json", "TEXT");
+		db.exec("CREATE INDEX IF NOT EXISTS idx_security_approval_session ON security_approval_requests(session_id, state, requested_at DESC)");
+	},
 }];
 
 /** Create the legacy-compatible SQLite schema before daemon workers touch storage. */
