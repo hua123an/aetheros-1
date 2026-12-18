@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { chmod, copyFile, mkdir, realpath, stat } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { isAbsolute, parse, relative, resolve, sep } from "node:path";
-import { assertNodeWritesEnabled, databasePath } from "./paths.js";
+import { basename, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { assertNodeWritesEnabled, dataDir, databasePath } from "./paths.js";
 import { ActionAuthorizationRequestSchema, ActionAuthorizationStateSchema, assertActionAuthorizationTransition, CapabilitySecurityRecordsSchema, CapabilitySchema, MandateIssueRequestSchema, McpGrantConstraintsSchema, type CapabilitySecurityRecordsContract } from "./contracts.js";
 import { evaluateCapabilityPolicy } from "./policy-engine.js";
 
@@ -196,6 +197,7 @@ export function authorizeAction(input: {
 	action: string;
 	resource: string;
 	argumentsDigest: string;
+	targetContentHash?: string | null;
 }): { authorizationId: string; allowed: boolean; reason: string } {
 	input = ActionAuthorizationRequestSchema.parse(input);
 	const db = openDatabase();
@@ -231,9 +233,9 @@ export function authorizeAction(input: {
 			now,
 		});
 		db.prepare(`INSERT INTO action_authorizations
-			(id, mandate_id, grant_id, capability, action, resource, arguments_digest, state, decision_reason, policy_revision, requested_at, decided_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-			.run(authorizationId, input.mandateId, grant?.id ?? null, input.capability, input.action, resource, input.argumentsDigest, decision.allowed ? "pending" : "denied", decision.reason, mandate.policy_revision, now, decision.allowed ? null : now);
+			(id, mandate_id, grant_id, capability, action, resource, arguments_digest, target_content_hash, state, decision_reason, policy_revision, requested_at, decided_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			.run(authorizationId, input.mandateId, grant?.id ?? null, input.capability, input.action, resource, input.argumentsDigest, input.targetContentHash ?? null, decision.allowed ? "pending" : "denied", decision.reason, mandate.policy_revision, now, decision.allowed ? null : now);
 		if (!decision.allowed) audit(db, mandate.owner_id, "action.denied", authorizationId, { capability: input.capability, action: input.action, resource, reason: decision.reason }, now);
 		db.exec("COMMIT");
 		return { authorizationId, ...decision };
@@ -568,4 +570,64 @@ export function revokeCapabilityGrant(grantId: string, reason = "Revoked by loca
 
 export function digestActionArguments(value: string | Uint8Array): string {
 	return createHash("sha256").update(value).digest("hex");
+}
+
+/** Hash a file's current contents; null means it does not exist. */
+export async function readTargetContentHash(absolutePath: string): Promise<string | null> {
+	return await new Promise((resolvePromise, rejectPromise) => {
+		const hash = createHash("sha256");
+		const stream = createReadStream(absolutePath);
+		stream.on("data", (chunk) => hash.update(chunk));
+		stream.on("error", (error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT") resolvePromise(null);
+			else rejectPromise(error);
+		});
+		stream.on("end", () => resolvePromise(hash.digest("hex")));
+	});
+}
+
+/**
+ * Reject a mutation when the target file changed between approval request and
+ * execution. Marks the authorization expired and audits approval.content_stale.
+ */
+export async function assertTargetContentFresh(authorizationId: string, absolutePath: string): Promise<void> {
+	const db = openDatabase();
+	let expected: string | null;
+	try {
+		const row = db.prepare("SELECT target_content_hash AS hash FROM action_authorizations WHERE id=?").get(authorizationId) as { hash: string | null } | undefined;
+		if (!row) throw new Error(`Action authorization not found: ${authorizationId}`);
+		expected = row.hash ?? null;
+	} finally { db.close(); }
+	const current = await readTargetContentHash(absolutePath);
+	if ((expected === null && current === null) || (expected !== null && current === expected)) return;
+	const message = expected === null
+		? "Approval target was created after the approval request; refusing to overwrite"
+		: "Approval target changed during the approval wait; re-approval required";
+	const now = new Date().toISOString();
+	const staleDb = openDatabase();
+	try {
+		staleDb.exec("BEGIN IMMEDIATE");
+		staleDb.prepare(`UPDATE action_authorizations SET state=CASE WHEN state IN ('pending','authorized','approved') THEN 'expired' ELSE state END,
+			decision_reason=?, decided_at=? WHERE id=?`).run(message, now, authorizationId);
+		audit(staleDb, LOCAL_OWNER, "approval.content_stale", authorizationId, { path: absolutePath, expectedHash: expected, actualHash: current }, now);
+		staleDb.exec("COMMIT");
+	} catch (error) {
+		try { staleDb.exec("ROLLBACK"); } catch { /* transaction may already be closed */ }
+		throw error;
+	} finally { staleDb.close(); }
+	throw new Error(message);
+}
+
+/** Snapshot the pre-write file so an approved mutation can be rolled back; returns the stored path. */
+export async function writeFileSnapshot(authorizationId: string, absolutePath: string): Promise<string> {
+	const directory = join(dataDir, "file-snapshots", authorizationId);
+	await mkdir(directory, { recursive: true, mode: 0o700 });
+	const snapshotPath = join(directory, basename(absolutePath));
+	await copyFile(absolutePath, snapshotPath);
+	await chmod(snapshotPath, 0o600);
+	const db = openDatabase();
+	try {
+		db.prepare("UPDATE action_authorizations SET snapshot_path=? WHERE id=?").run(snapshotPath, authorizationId);
+	} finally { db.close(); }
+	return snapshotPath;
 }

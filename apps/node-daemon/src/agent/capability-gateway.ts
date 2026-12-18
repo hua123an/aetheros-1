@@ -6,7 +6,7 @@ import { createBashTool, createEditTool, createFindTool, createGrepTool, createL
 import { checkJevCommand, checkJevFilePath } from "../jev-ops.js";
 import { recordJevAuditEvent } from "../jev-runtime.js";
 import { getBackgroundCommand, listBackgroundCommands, startBackgroundCommand } from "./background-bash.js";
-import { assertActionAuthorizationExecutable, authorizeAction, digestActionArguments, updateActionAuthorization } from "../authorization-ops.js";
+import { assertActionAuthorizationExecutable, assertTargetContentFresh, authorizeAction, digestActionArguments, readTargetContentHash, updateActionAuthorization, writeFileSnapshot } from "../authorization-ops.js";
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_LIST_ENTRIES = 200;
@@ -234,7 +234,9 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 	};
 	const guardedMutation = async <T>(path: string, action: string, args: string, operation: (safe: string) => Promise<T>): Promise<T> => {
 		const safe = await safePath(path, true);
-		const authorization = authorizeAction({ mandateId: resolveMandateId(), capability: "workspace.write", action, resource: safe, argumentsDigest: digestActionArguments(args) });
+		const captureContent = action === "write_file" || action === "edit_file";
+		const targetContentHash = captureContent ? await readTargetContentHash(safe) : undefined;
+		const authorization = authorizeAction({ mandateId: resolveMandateId(), capability: "workspace.write", action, resource: safe, argumentsDigest: digestActionArguments(args), ...(captureContent ? { targetContentHash } : {}) });
 		if (!authorization.allowed) throw new Error(`Capability Gateway denied file mutation: ${authorization.reason}`);
 		let decision: "authorized" | "approved" | "denied" = "authorized";
 		try {
@@ -258,6 +260,10 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 			// during that wait cannot redirect the authorized write outside the grant.
 			const executionPath = await safePath(safe, true);
 			if (executionPath !== safe) throw new Error("Workspace path changed after authorization");
+			if (captureContent) {
+				await assertTargetContentFresh(authorization.authorizationId, executionPath);
+				if (targetContentHash !== null) await writeFileSnapshot(authorization.authorizationId, executionPath);
+			}
 			const result = await operation(executionPath);
 			updateActionAuthorization(authorization.authorizationId, "succeeded", "Mutation completed");
 			return result;

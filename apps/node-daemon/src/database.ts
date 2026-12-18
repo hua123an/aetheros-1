@@ -637,6 +637,13 @@ const NODE_MIGRATIONS: NodeMigration[] = [{
 		CREATE INDEX IF NOT EXISTS idx_personal_memories_last_accessed ON personal_memories(last_accessed_at);
 		`);
 	},
+}, {
+	version: 26,
+	name: "file_approval_content_snapshot",
+	apply(db) {
+		ensureColumn(db, "action_authorizations", "target_content_hash", "TEXT");
+		ensureColumn(db, "action_authorizations", "snapshot_path", "TEXT");
+	},
 }];
 
 /** Create the legacy-compatible SQLite schema before daemon workers touch storage. */

@@ -110,6 +110,7 @@ export type SecurityPrincipalContract = z.infer<typeof SecurityPrincipalSchema>;
 export const ActionAuthorizationRequestSchema = z.object({
 	mandateId: UuidSchema, capability: CapabilitySchema, action: z.string().min(1),
 	resource: z.string().min(1), argumentsDigest: z.string().regex(/^[a-f0-9]{64}$/i),
+	targetContentHash: z.string().regex(/^[a-f0-9]{64}$/i).nullable().optional(),
 }).strict();
 
 export const MandateSchema = z.object({
