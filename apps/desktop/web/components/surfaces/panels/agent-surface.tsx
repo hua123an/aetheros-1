@@ -11,7 +11,6 @@ import {
 	Cpu,
 	Play,
 	RefreshCw,
-	Server,
 	Settings,
 	Shield,
 	Sliders,
@@ -70,31 +69,6 @@ function Meter({ value, tone = "accent" }: { value: number; tone?: "accent" | "w
 	return (
 		<div className="agent-meter">
 			<div className={`agent-meter-fill is-${tone}`} style={{ width: `${width}%` }} />
-		</div>
-	);
-}
-
-function StatTile({
-	label,
-	value,
-	detail,
-	tone,
-	icon,
-}: {
-	label: string;
-	value: React.ReactNode;
-	detail: React.ReactNode;
-	tone?: "ok" | "warn" | "danger" | "neutral";
-	icon: React.ReactNode;
-}) {
-	return (
-		<div className={`agent-stat is-${tone ?? "neutral"}`}>
-			<div className="agent-stat-top">
-				<span>{label}</span>
-				<span className="agent-stat-icon">{icon}</span>
-			</div>
-			<strong className="agent-stat-value">{value}</strong>
-			<span className="agent-stat-detail">{detail}</span>
 		</div>
 	);
 }
@@ -441,12 +415,6 @@ export function AgentSurface({
 	const runRunning = runs.filter((run) => run.status === "running").length;
 	const runSucceeded = runs.filter((run) => run.status === "succeeded").length;
 	const runFailed = runs.filter((run) => run.status === "failed").length;
-	const codeSessions = instances.filter((instance) => instance.mode === "code").length;
-	const chatSessions = instances.filter((instance) => instance.mode !== "code").length;
-	const latestActivity = instances
-		.map((instance) => instance.lastSeenAt || instance.createdAt)
-		.filter((value): value is string => Boolean(value))
-		.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
 	const ev = jevStatus?.telemetry;
 	const cpuSummary = systemTelemetry
 		? systemTelemetry.cpu.loadAvg.length > 0
@@ -463,11 +431,6 @@ export function AgentSurface({
 		: safety.autonomousActionAllowed
 			? "允许"
 			: "禁止";
-	const budgetPercent = budget
-		? budget.total_limit === 0
-			? "交互不限"
-			: `${Math.round(usageRatio * 100)}%`
-		: "—";
 
 	return (
 		<div className="agent-surface-container">
@@ -487,7 +450,7 @@ export function AgentSurface({
 									{circuitState}
 								</span>
 							</div>
-							<p>当前智能体的运行态、安全熔断、资源预算与硬约束</p>
+							<p>后台工单、运行状态与系统控制</p>
 						</div>
 					</div>
 					<button
@@ -508,41 +471,8 @@ export function AgentSurface({
 					</div>
 				)}
 
-				<div className="agent-stats">
-					<StatTile
-						label="运行状态"
-						icon={<Shield size={14} />}
-						tone={isHealthy ? "ok" : loading ? "neutral" : "warn"}
-						value={circuitState}
-						detail={`自主执行 ${autonomousLabel}${failures !== "—" ? ` · 失败 ${failures}` : ""}`}
-					/>
-					<StatTile
-						label="会话"
-						icon={<Server size={14} />}
-						tone="neutral"
-						value={liveSnapshot ? `${instances.length}` : "—"}
-						detail={liveSnapshot ? `${online} 在线 · ${codeSessions} code / ${chatSessions} chat` : "未获取运行快照"}
-					/>
-					<StatTile
-						label="任务运行"
-						icon={<Activity size={14} />}
-						tone={runFailed > 0 ? "warn" : "neutral"}
-						value={liveSnapshot ? `${runRunning} 运行` : "—"}
-						detail={liveSnapshot ? `${runQueued} 排队 · ${taskActive} 活跃 · ${taskPaused} 暂停` : "未获取运行快照"}
-					/>
-					<StatTile
-						label="预算使用"
-						icon={<Cpu size={14} />}
-						tone={budget?.is_critical ? "danger" : "neutral"}
-						value={budgetPercent}
-						detail={budget ? (budget.total_limit === 0 ? "交互不限" : `剩余 ${budget.total_remaining.toLocaleString()} tok`) : "—"}
-					/>
-				</div>
-
 				<div className="agent-layout">
 					<div className="agent-main-col">
-						{/* Durable SuperAgent work lives here, not in the composer: the chat composer belongs to
-						    the swarm lanes, this page owns background tickets, worker profiles and triggers. */}
 						<Card
 							title="SuperAgent 工单"
 							icon={<Zap size={14} />}
@@ -553,151 +483,63 @@ export function AgentSurface({
 							</p>
 							<SuperagentPanel threadId={selectedInstanceId} />
 						</Card>
-
-						<div className="agent-duo">
-							<Card title="Runtime" icon={<Activity size={14} />}>
-								{liveSnapshot ? (
-									<div className="agent-rows">
-										<Row
-											label="守护进程"
-											value={
-												<span className={liveSnapshot.daemonRunning ? "agent-text-ok" : "agent-text-warn"}>
-													{liveSnapshot.daemonRunning ? "运行中" : "已停止"}
-												</span>
-											}
-										/>
-										<Row
-											label="会话"
-											value={`${instances.length} 条 · ${online} 在线 · ${codeSessions} code / ${chatSessions} chat`}
-										/>
-										<Row
-											label="任务"
-											value={`${taskActive} 活跃 · ${taskPaused} 暂停`}
-										/>
-										<Row
-											label="任务运行"
-											value={`${runRunning} 运行 · ${runQueued} 排队 · ${runSucceeded} 成功 · ${runFailed} 失败`}
-										/>
-										<Row
-											label="最近活动"
-											value={
-												latestActivity
-													? new Date(latestActivity).toLocaleString()
-													: "未提供"
-											}
-										/>
-										<Row
-											label="会话索引"
-											value={
-												health?.sessionsIndexed === undefined
-													? "未提供"
-													: health.sessionsIndexed
-														? "已索引"
-														: "未索引"
-											}
-										/>
-										<Row label="版本" value={health?.version ?? "未提供"} />
-										<Row
-											label="运行时长"
-											value={
-												health?.uptimeMs === undefined
-													? "未提供"
-													: formatUptime(health.uptimeMs)
-											}
-										/>
-									</div>
-								) : (
-									<div className="agent-empty">未获取运行快照</div>
-								)}
-							</Card>
-
-							<Card title="Reliability" icon={<Shield size={14} />}>
-								<div className="agent-rows">
-									<Row
-										label="熔断器状态"
-										value={
-											<span className={isHealthy ? "agent-text-ok" : "agent-text-warn"}>
-												{circuitState}
-											</span>
-										}
-									/>
-									<Row label="执行失败次数" value={failures} />
-									<Row label="探针恢复" value={recovery} />
-									<Row label="自主执行" value={autonomousLabel} />
-								</div>
-							</Card>
-						</div>
-
-						<div className="agent-duo">
-							<Card title="System" icon={<Cpu size={14} />}>
-								{systemTelemetry ? (
-									<div className="agent-rows">
-										<div className="agent-meter-block">
-											<div className="agent-meter-head">
-												<span>内存</span>
-												<span className="agent-mono">
-													{systemTelemetry.memory.usedGb.toFixed(1)} /{" "}
-													{systemTelemetry.memory.totalGb.toFixed(1)} GB ·{" "}
-													{Math.round(systemTelemetry.memory.usagePercent)}%
-												</span>
-											</div>
-											<Meter
-												value={systemTelemetry.memory.usagePercent}
-												tone={systemTelemetry.memory.usagePercent >= 85 ? "danger" : "accent"}
-											/>
-										</div>
-										<Row label="CPU" value={cpuSummary} />
-										<Row
-											label="处理器"
-											value={systemTelemetry.cpu.model || "未提供"}
-										/>
-										{systemTelemetry.disk && (
-											<Row
-												label="磁盘"
-												value={`${systemTelemetry.disk.usedGb.toFixed(0)} / ${systemTelemetry.disk.totalGb.toFixed(0)} GB · ${Math.round(systemTelemetry.disk.usagePercent)}%`}
-											/>
-										)}
-										{systemTelemetry.battery?.hasBattery && (
-											<Row
-												label="电池"
-												value={`${systemTelemetry.battery.percentage ?? "?"}%${systemTelemetry.battery.charging ? " · 充电中" : ""}`}
-											/>
-										)}
-									</div>
-								) : (
-									<div className="agent-empty">未获取系统遥测</div>
-								)}
-							</Card>
-
-							<Card title="Jev Guard" icon={<Shield size={14} />}>
-								{jevStatus ? (
-									<div className="agent-rows">
-										<Row label="状态" value={jevStatus.status} />
-										{ev ? (
-											<>
-												<Row label="拦截命令" value={ev.blockedCommands ?? "未提供"} />
-												<Row label="自动修复" value={ev.autoPatchedCommands ?? "未提供"} />
-												<Row label="用户确认" value={ev.userConfirmedCommands ?? "未提供"} />
-												<Row label="脱敏密钥" value={ev.secretsRedacted ?? "未提供"} />
-												<Row label="节省 tokens" value={ev.estimatedTokensSaved ?? "未提供"} />
-												<Row label="LoopBreaker" value={`${ev.loopBreaks ?? 0} 次`} />
-												<Row
-													label="近期拦截 / 推演"
-													value={`${ev.recentBlocks?.length ?? 0} / ${ev.recentDreams?.length ?? 0}`}
-												/>
-											</>
-										) : (
-											<div className="agent-empty">未提供 Jev 遥测</div>
-										)}
-									</div>
-								) : (
-									<div className="agent-empty">未获取 Jev 状态</div>
-								)}
-							</Card>
-						</div>
 					</div>
 
 					<aside className="agent-side-col">
+						<Card title="运行概览" icon={<Activity size={14} />}>
+							<div className="agent-rows">
+								<Row
+									label="守护进程"
+									value={
+										liveSnapshot ? (
+											<span className={liveSnapshot.daemonRunning ? "agent-text-ok" : "agent-text-warn"}>
+												{liveSnapshot.daemonRunning ? "运行中" : "已停止"}
+											</span>
+										) : "未获取运行快照"
+									}
+								/>
+								<Row
+									label="熔断器"
+									value={
+										<span className={isHealthy ? "agent-text-ok" : "agent-text-warn"}>
+											{circuitState}
+										</span>
+									}
+								/>
+								<Row
+									label="会话"
+									value={liveSnapshot ? `${instances.length} 条 · ${online} 在线` : "未获取运行快照"}
+								/>
+								<Row
+									label="任务"
+									value={liveSnapshot ? `${runRunning} 运行 · ${runQueued} 排队 · ${taskActive} 活跃` : "未获取运行快照"}
+								/>
+							</div>
+							<div className="agent-meter-block">
+								<div className="agent-meter-head">
+									<span>个人智能层</span>
+									<span className="agent-mono">
+										{budget?.personal_used?.toLocaleString() ?? "—"} /{" "}
+										{budget?.personal_limit === 0 ? "不限" : budget?.personal_limit?.toLocaleString() ?? "—"} tok
+									</span>
+								</div>
+								<Meter
+									value={budget?.personal_limit ? (budget.personal_used / budget.personal_limit) * 100 : 0}
+									tone="warn"
+								/>
+							</div>
+							<Row
+								label="剩余 / 使用率"
+								value={
+									budget
+										? budget.total_limit === 0
+											? "交互不限"
+											: `${budget.total_remaining.toLocaleString()} tok · ${Math.round(usageRatio * 100)}%${budget.is_critical ? "（警戒）" : ""}`
+										: "—"
+								}
+							/>
+						</Card>
+
 						<Card title="Controls" icon={<Sliders size={14} />}>
 							<div className="agent-action-grid">
 								<ActionButton
@@ -787,6 +629,19 @@ export function AgentSurface({
 								)}
 							</div>
 
+							{constraints && (
+								<ActionButton
+									tone="danger"
+									className="agent-kill-switch"
+									icon={<AlertCircle size={14} />}
+									onClick={() => { void toggleGlobalKillSwitch(); }}
+									disabled={loading || actionBusy !== undefined}
+									active={constraints.globalKillSwitch}
+								>
+									{actionBusy === "kill-switch" ? "正在切换…" : constraints.globalKillSwitch ? "解除全局强停" : "立即停止所有 Agent"}
+								</ActionButton>
+							)}
+
 							{actionNotice && (
 								<div role="status" className="agent-action-notice is-ok">
 									{actionNotice}
@@ -796,6 +651,80 @@ export function AgentSurface({
 								<div role="alert" className="agent-action-notice is-error">
 									{actionError}
 								</div>
+							)}
+						</Card>
+					</aside>
+				</div>
+
+				<details className="agent-more">
+					<summary>
+						<span>更多状态</span>
+						<span className="agent-more-hint">可靠性 · 约束 · 资源 · 系统 · Jev</span>
+					</summary>
+					<div className="agent-more-grid">
+						<Card title="Reliability" icon={<Shield size={14} />}>
+							<div className="agent-rows">
+								<Row label="熔断器状态" value={circuitState} />
+								<Row label="执行失败次数" value={failures} />
+								<Row label="探针恢复" value={recovery} />
+								<Row label="自主执行" value={autonomousLabel} />
+								{liveSnapshot && (
+									<>
+										<Row label="任务结果" value={`${runSucceeded} 成功 · ${runFailed} 失败`} />
+										<Row label="任务暂停" value={taskPaused} />
+									</>
+								)}
+								{liveSnapshot && (
+									<>
+										<Row label="会话索引" value={health?.sessionsIndexed === undefined ? "未提供" : health.sessionsIndexed ? "已索引" : "未索引"} />
+										<Row label="版本" value={health?.version ?? "未提供"} />
+										<Row label="运行时长" value={health?.uptimeMs === undefined ? "未提供" : formatUptime(health.uptimeMs)} />
+									</>
+								)}
+							</div>
+						</Card>
+
+						<Card title="Constraints" icon={<Terminal size={14} />}>
+							{constraints ? (
+								<div className="agent-rows">
+									<Row label="超时" value={`${constraints.timeoutMs}ms`} />
+									<Row
+										label="内存"
+										value={
+											constraints.memoryLimitMb > 0
+												? `${constraints.memoryLimitMb}MB`
+												: "未限制"
+										}
+									/>
+									<Row label="重试上限" value={`${constraints.retryBudget} 次`} />
+									<Row label="工具轮次" value={constraints.toolCallLimit} />
+									<Row label="并发限制" value={constraints.concurrencyLimit} />
+									{safety?.workerMemoryBudget && (
+										<Row
+											label="Worker RSS 预留"
+											value={`${Math.ceil(safety.workerMemoryBudget.reservedRssLimitBytes / 1048576).toLocaleString()} / ${Math.ceil(safety.workerMemoryBudget.maxReservedRssBytes / 1048576).toLocaleString()} MiB · ${safety.workerMemoryBudget.activeProcessTrees}/${safety.workerMemoryBudget.maxProcessTrees} 树`}
+										/>
+									)}
+									<Row
+										label="输出上限"
+										value={
+											constraints.outputLimitBytes > 0
+												? `${constraints.outputLimitBytes} bytes`
+												: "未限制"
+										}
+									/>
+									<Row label="递归深度" value={`${constraints.recursiveAgentDepth} 层`} />
+									<Row
+										label="全局熔断"
+										value={
+											<span className={constraints.globalKillSwitch ? "agent-text-danger" : "agent-text-ok"}>
+												{constraints.globalKillSwitch ? "已开启" : "未开启"}
+											</span>
+										}
+									/>
+								</div>
+							) : (
+								<div className="agent-empty">未获取安全约束</div>
 							)}
 						</Card>
 
@@ -843,67 +772,77 @@ export function AgentSurface({
 							</div>
 						</Card>
 
-						<Card title="Constraints" icon={<Terminal size={14} />}>
-							{constraints ? (
-								<div className="agent-constraints">
-									<div className="agent-rows">
-										<Row label="超时" value={`${constraints.timeoutMs}ms`} />
-										<Row
-											label="内存"
-											value={
-												constraints.memoryLimitMb > 0
-													? `${constraints.memoryLimitMb}MB`
-													: "未限制"
-											}
-										/>
-										<Row label="重试上限" value={`${constraints.retryBudget} 次`} />
-										<Row label="工具轮次" value={constraints.toolCallLimit} />
-										<Row label="并发限制" value={constraints.concurrencyLimit} />
-										{safety?.workerMemoryBudget && (
-											<Row
-												label="Worker RSS 预留"
-												value={`${Math.ceil(safety.workerMemoryBudget.reservedRssLimitBytes / 1048576).toLocaleString()} / ${Math.ceil(safety.workerMemoryBudget.maxReservedRssBytes / 1048576).toLocaleString()} MiB · ${safety.workerMemoryBudget.activeProcessTrees}/${safety.workerMemoryBudget.maxProcessTrees} 树`}
-											/>
-										)}
-										<Row
-											label="输出上限"
-											value={
-												constraints.outputLimitBytes > 0
-													? `${constraints.outputLimitBytes} bytes`
-													: "未限制"
-											}
-										/>
-										<Row label="递归深度" value={`${constraints.recursiveAgentDepth} 层`} />
-										<Row
-											label="全局熔断"
-											value={
-												<span className={constraints.globalKillSwitch ? "agent-text-danger" : "agent-text-ok"}>
-													{constraints.globalKillSwitch ? "已开启" : "未开启"}
-												</span>
-											}
+						<Card title="System" icon={<Cpu size={14} />}>
+							{systemTelemetry ? (
+								<div className="agent-rows">
+									<div className="agent-meter-block">
+										<div className="agent-meter-head">
+											<span>内存</span>
+											<span className="agent-mono">
+												{systemTelemetry.memory.usedGb.toFixed(1)} /{" "}
+												{systemTelemetry.memory.totalGb.toFixed(1)} GB ·{" "}
+												{Math.round(systemTelemetry.memory.usagePercent)}%
+											</span>
+										</div>
+										<Meter
+											value={systemTelemetry.memory.usagePercent}
+											tone={systemTelemetry.memory.usagePercent >= 85 ? "danger" : "accent"}
 										/>
 									</div>
-									<ActionButton
-										tone="danger"
-										className="agent-kill-switch"
-										icon={<AlertCircle size={14} />}
-										onClick={() => { void toggleGlobalKillSwitch(); }}
-										disabled={loading || actionBusy !== undefined}
-										active={constraints.globalKillSwitch}
-									>
-										{actionBusy === "kill-switch" ? "正在切换…" : constraints.globalKillSwitch ? "解除全局强停" : "立即停止所有 Agent"}
-									</ActionButton>
+									<Row label="CPU" value={cpuSummary} />
+									<Row
+										label="处理器"
+										value={systemTelemetry.cpu.model || "未提供"}
+									/>
+									{systemTelemetry.disk && (
+										<Row
+											label="磁盘"
+											value={`${systemTelemetry.disk.usedGb.toFixed(0)} / ${systemTelemetry.disk.totalGb.toFixed(0)} GB · ${Math.round(systemTelemetry.disk.usagePercent)}%`}
+										/>
+									)}
+									{systemTelemetry.battery?.hasBattery && (
+										<Row
+											label="电池"
+											value={`${systemTelemetry.battery.percentage ?? "?"}%${systemTelemetry.battery.charging ? " · 充电中" : ""}`}
+										/>
+									)}
 								</div>
 							) : (
-								<div className="agent-empty">未获取安全约束</div>
+								<div className="agent-empty">未获取系统遥测</div>
 							)}
 						</Card>
-					</aside>
-				</div>
+
+						<Card title="Jev Guard" icon={<Shield size={14} />}>
+							{jevStatus ? (
+								<div className="agent-rows">
+									<Row label="状态" value={jevStatus.status} />
+									{ev ? (
+										<>
+											<Row label="拦截命令" value={ev.blockedCommands ?? "未提供"} />
+											<Row label="自动修复" value={ev.autoPatchedCommands ?? "未提供"} />
+											<Row label="用户确认" value={ev.userConfirmedCommands ?? "未提供"} />
+											<Row label="脱敏密钥" value={ev.secretsRedacted ?? "未提供"} />
+											<Row label="节省 tokens" value={ev.estimatedTokensSaved ?? "未提供"} />
+											<Row label="LoopBreaker" value={`${ev.loopBreaks ?? 0} 次`} />
+											<Row
+												label="近期拦截 / 推演"
+												value={`${ev.recentBlocks?.length ?? 0} / ${ev.recentDreams?.length ?? 0}`}
+											/>
+										</>
+									) : (
+										<div className="agent-empty">未提供 Jev 遥测</div>
+									)}
+								</div>
+							) : (
+								<div className="agent-empty">未获取 Jev 状态</div>
+							)}
+						</Card>
+					</div>
+				</details>
 
 				<footer className="agent-footnote">
 					<AlertCircle size={14} />
-					<span>这里只展示实时状态；模型、底座与权限配置在「设置」中修改。</span>
+					<span>模型、底座与权限配置在「设置」中修改。</span>
 					{onNavigate && (
 						<button
 							type="button"
