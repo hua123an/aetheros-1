@@ -31,13 +31,23 @@ final class DaemonSupervisor: @unchecked Sendable {
     }
 
     func start(allowHotRollback: Bool = true) async -> Bool {
-        // Reuse an already-reachable daemon.
-        if await healthCheck(timeoutMs: 1_000) { return true }
+        // Reuse an already-reachable daemon, but first reap kernels left behind by
+        // earlier launches or hot updates. A daemon whose socket file was unlinked
+        // is unreachable yet still holds DB handles and hundreds of MB of RSS.
+        let live = await healthInfo(timeoutMs: 1_000)
+        if live?["ok"]?.boolValue == true {
+            let livePid = (live?["pid"]?.numberValue).flatMap { Int32(exactly: Int($0)) }
+            await reapStaleKernelProcesses(keeping: livePid)
+            return true
+        }
 
         // Ensure socket dir exists; remove stale endpoint.
         let fm = FileManager.default
         let sockDir = URL(fileURLWithPath: socketPath).deletingLastPathComponent()
         try? fm.createDirectory(at: sockDir, withIntermediateDirectories: true)
+        // Nothing answered the health probe: terminate old kernels that may still
+        // own the endpoint (or an unlinked copy of it) before unlinking and spawning.
+        await reapStaleKernelProcesses(keeping: nil)
         // If nothing answered above, unlink stale socket if present.
         if fm.fileExists(atPath: socketPath) { try? fm.removeItem(atPath: socketPath) }
 
@@ -117,6 +127,9 @@ final class DaemonSupervisor: @unchecked Sendable {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             if proc.isRunning { proc.terminate() }
         }
+        // `stop` means no kernel for this data directory remains, including
+        // orphaned daemons and their Pi workers from previous launches.
+        await reapStaleKernelProcesses(keeping: nil)
         ConversationStreams.shared.stopAll()
         return true
     }
@@ -136,6 +149,75 @@ final class DaemonSupervisor: @unchecked Sendable {
     }
 
     // MARK: - Helpers
+
+    private struct KernelProcessInfo {
+        let pid: Int32
+        let elapsedSeconds: Int
+        let command: String
+    }
+
+    private func parseElapsedSeconds(_ text: String) -> Int {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        var days = 0
+        var timePart = trimmed
+        let dayParts = trimmed.split(separator: "-", maxSplits: 1)
+        if dayParts.count == 2, let parsedDays = Int(dayParts[0]) {
+            days = parsedDays
+            timePart = String(dayParts[1])
+        }
+        let fields = timePart.split(separator: ":").compactMap { Int($0) }
+        var hours = 0, minutes = 0, seconds = 0
+        if fields.count == 3 { hours = fields[0]; minutes = fields[1]; seconds = fields[2] }
+        else if fields.count == 2 { minutes = fields[0]; seconds = fields[1] }
+        else if fields.count == 1 { seconds = fields[0] }
+        return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+    }
+
+    private func listKernelProcesses() -> [KernelProcessInfo] {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-axo", "pid=,etime=,command="]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do { try proc.run() } catch { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard let output = String(data: data, encoding: .utf8) else { return [] }
+        var result: [KernelProcessInfo] = []
+        for line in output.split(separator: "\n") {
+            let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard fields.count == 3, let pid = Int32(fields[0]) else { continue }
+            result.append(KernelProcessInfo(pid: pid, elapsedSeconds: parseElapsedSeconds(String(fields[1])), command: String(fields[2])))
+        }
+        return result
+    }
+
+    /// Terminate daemon / Pi-worker processes that belong to this data directory's
+    /// kernel releases (or the bundled kernel) but are not the live daemon.
+    private func reapStaleKernelProcesses(keeping livePid: Int32?) async {
+        var roots = [KernelRuntime.runtimeRoot + "/releases/"]
+        if let builtIn = Bundle.main.resourceURL?.appendingPathComponent("node-daemon").path {
+            roots.append(builtIn + "/dist/")
+        }
+        let candidates = listKernelProcesses().filter { info in
+            if let livePid, info.pid == livePid { return false }
+            // Never race a kernel that is still starting up.
+            guard info.elapsedSeconds >= 15 else { return false }
+            guard roots.contains(where: { info.command.contains($0) }) else { return false }
+            return info.command.contains("/dist/index.js") || info.command.contains("/dist/agent/pi-worker-entry.js")
+        }
+        guard !candidates.isEmpty else { return }
+        for info in candidates { kill(info.pid, SIGTERM) }
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline {
+            if candidates.allSatisfy({ kill($0.pid, 0) != 0 }) { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        for info in candidates where kill(info.pid, 0) == 0 {
+            kill(info.pid, SIGKILL)
+        }
+    }
 
     private func killChild(_ proc: Process) async {
         guard proc.isRunning else { return }
