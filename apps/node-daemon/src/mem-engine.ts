@@ -1493,36 +1493,54 @@ export async function runMemorySleepConsolidationAsync(options: { nowMs?: number
 	};
 }
 
-function selectMemModel(config: AetherPiModelConfig): {
+type MemModelChoice = {
 	providerId: string;
 	modelId: string;
 	apiKey?: string;
-} | null {
-	let provider = config.defaultModel
+};
+
+/**
+ * Rank background-memory candidates. A relay's `defaultModel` may be an alias that is
+ * not listed in `models.json` (for example `workbuddy-ai/glm-5.3-flash` while the
+ * provider only lists `auto/glm-5.3-flash`). Blindly falling back to `models[0]` picked
+ * a prose-only cheap routing group that never returned the required JSON, so every
+ * extraction silently degraded to the explicit-cue fallback and personal memory stayed empty.
+ */
+function selectMemModelCandidates(config: AetherPiModelConfig): MemModelChoice[] {
+	const choices: MemModelChoice[] = [];
+	const seen = new Set<string>();
+	const add = (provider: AetherPiModelConfig["providers"][number], model: AetherPiModelConfig["providers"][number]["models"][number] | undefined) => {
+		if (!model) return;
+		const key = `${provider.providerId}/${model.id}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		choices.push({ providerId: provider.providerId, modelId: model.id, ...(provider.apiKey ? { apiKey: provider.apiKey } : {}) });
+	};
+	const defaultModelId = config.defaultModel?.modelId ?? "";
+	const defaultProvider = config.defaultModel
 		? config.providers.find((p) => p.providerId === config.defaultModel?.providerId)
 		: undefined;
-	let modelCfg = provider?.models.find((m) => m.id === config.defaultModel?.modelId);
+	if (defaultProvider) add(defaultProvider, defaultProvider.models.find((m) => m.id === defaultModelId));
 
-	if (!provider || !modelCfg) {
-		provider = config.providers.find((p) => Boolean(p.apiKey) && p.models.length > 0) ?? config.providers[0];
-		modelCfg = provider?.models[0];
+	const providers = [...config.providers].sort((a, b) => Number(Boolean(b.apiKey)) - Number(Boolean(a.apiKey)));
+	const suffix = defaultModelId.includes("/") ? defaultModelId.split("/").pop() ?? "" : defaultModelId;
+	const scored: Array<{ provider: AetherPiModelConfig["providers"][number]; model: AetherPiModelConfig["providers"][number]["models"][number]; score: number }> = [];
+	for (const provider of providers) {
+		for (const model of provider.models) {
+			let score = 0;
+			if (model.id === defaultModelId) score += 100;
+			if (suffix && model.id.toLowerCase().endsWith(suffix.toLowerCase())) score += 40;
+			if (/deepseek/i.test(model.id)) score += 50;
+			if (/^auto\//i.test(model.id)) score += 20;
+			if (/ds-glm/i.test(model.id)) score += 15;
+			if (/cheap-first/i.test(model.id)) score -= 60;
+			if (model.reasoning) score -= 10;
+			scored.push({ provider, model, score });
+		}
 	}
-	if (!provider || !modelCfg) return null;
-
-	// Prefer a fast non-reasoning model on the SAME provider for background memory extraction
-	if (modelCfg.reasoning) {
-		const faster =
-			provider.models.find((m) => !m.reasoning && FAST_MODEL_HINT_RE.test(m.id))
-			?? provider.models.find((m) => FAST_MODEL_HINT_RE.test(m.id))
-			?? provider.models.find((m) => !m.reasoning);
-		if (faster) modelCfg = faster;
-	}
-
-	return {
-		providerId: provider.providerId,
-		modelId: modelCfg.id,
-		...(provider.apiKey ? { apiKey: provider.apiKey } : {}),
-	};
+	scored.sort((a, b) => b.score - a.score);
+	for (const item of scored) add(item.provider, item.model);
+	return choices.slice(0, 4);
 }
 
 async function loadCandidateMemoriesForReconciliation(query: string, limit = 12): Promise<Array<{
@@ -1588,8 +1606,8 @@ export async function extractAndReconcileTurnMemory(input: {
 	}
 
 	const config = await loadAetherPiModelConfig().catch(() => null);
-	const chosen = config ? selectMemModel(config) : null;
-	if (!chosen) {
+	const candidates = config ? selectMemModelCandidates(config) : [];
+	if (candidates.length === 0) {
 		const fallback = extractExplicitMemoriesFallback(cleanUser);
 		return applyMemEngineDecision(fallback, { sessionId: input.sessionId, cwd: input.cwd, evidence });
 	}
@@ -1643,37 +1661,39 @@ export async function extractAndReconcileTurnMemory(input: {
 		);
 	}
 
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), 11_000);
-	try {
-		const response = await completeWithAetherModel({
-			providerId: chosen.providerId,
-			modelId: chosen.modelId,
-			config: config!,
-			purpose: "background",
-			...(chosen.apiKey ? { apiKey: chosen.apiKey } : {}),
-			context: {
-				systemPrompt,
-				messages: [{ role: "user", content: userLines.join("\n"), timestamp: Date.now() }],
-			},
-			options: {
-				maxTokens: 650,
-				temperature: 0.15,
-				signal: controller.signal,
-			},
-		});
-		const text = response.content
-			.filter((part): part is { type: "text"; text: string } => part.type === "text")
-			.map((part) => part.text)
-			.join("\n");
-		const parsed = parseMemEngineDecision(text);
-		if (parsed) {
-			return applyMemEngineDecision(parsed, { sessionId: input.sessionId, cwd: input.cwd, evidence });
+	for (const chosen of candidates) {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 11_000);
+		try {
+			const response = await completeWithAetherModel({
+				providerId: chosen.providerId,
+				modelId: chosen.modelId,
+				config: config!,
+				purpose: "background",
+				...(chosen.apiKey ? { apiKey: chosen.apiKey } : {}),
+				context: {
+					systemPrompt,
+					messages: [{ role: "user", content: userLines.join("\n"), timestamp: Date.now() }],
+				},
+				options: {
+					maxTokens: 650,
+					temperature: 0.15,
+					signal: controller.signal,
+				},
+			});
+			const text = response.content
+				.filter((part): part is { type: "text"; text: string } => part.type === "text")
+				.map((part) => part.text)
+				.join("\n");
+			const parsed = parseMemEngineDecision(text);
+			if (parsed) {
+				return applyMemEngineDecision(parsed, { sessionId: input.sessionId, cwd: input.cwd, evidence });
+			}
+		} catch {
+			// Try the next candidate; the deterministic extractor remains the final fallback.
+		} finally {
+			clearTimeout(timer);
 		}
-	} catch {
-		// Fall through to deterministic explicit-cue extractor
-	} finally {
-		clearTimeout(timer);
 	}
 
 	const fallback = extractExplicitMemoriesFallback(cleanUser);
