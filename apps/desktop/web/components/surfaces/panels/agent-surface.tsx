@@ -9,9 +9,15 @@ import {
 	AlertCircle,
 	Bot,
 	Cpu,
+	Play,
 	RefreshCw,
+	Server,
+	Settings,
 	Shield,
+	Sliders,
+	Square,
 	Terminal,
+	Trash2,
 	Zap,
 } from "../../icons.tsx";
 
@@ -26,58 +32,69 @@ interface AgentSurfaceProps {
 function Card({
 	title,
 	icon,
+	meta,
 	children,
+	className,
 }: {
 	title: string;
 	icon: React.ReactNode;
+	meta?: React.ReactNode;
 	children: React.ReactNode;
+	className?: string;
 }) {
 	return (
-		<div
-			style={{
-				background: "var(--bg-elevated)",
-				border: "1px solid var(--border)",
-				borderRadius: "14px",
-				boxShadow: "var(--shadow-soft)",
-				padding: "18px",
-				display: "flex",
-				flexDirection: "column",
-				gap: "14px",
-				minWidth: 0,
-			}}
-		>
-			<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-				<span
-					style={{
-						fontSize: "11.5px",
-						fontWeight: 700,
-						color: "var(--text-tertiary)",
-						textTransform: "uppercase",
-						letterSpacing: "0.5px",
-					}}
-				>
-					{title}
-				</span>
-				{icon}
+		<section className={`agent-card${className ? ` ${className}` : ""}`}>
+			<div className="agent-card-head">
+				<div className="agent-card-title">
+					<span className="agent-card-icon">{icon}</span>
+					<span>{title}</span>
+				</div>
+				{meta && <div className="agent-card-meta">{meta}</div>}
 			</div>
-			{children}
-		</div>
+			<div className="agent-card-body">{children}</div>
+		</section>
 	);
 }
 
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
 	return (
-		<div
-			style={{
-				display: "flex",
-				alignItems: "center",
-				justifyContent: "space-between",
-				gap: 12,
-				fontSize: 12.5,
-			}}
-		>
-			<span style={{ color: "var(--text-secondary)" }}>{label}</span>
-			<span style={{ color: "var(--text)", fontWeight: 600, textAlign: "right" }}>{value}</span>
+		<div className="agent-row">
+			<span className="agent-row-label">{label}</span>
+			<span className="agent-row-value">{value}</span>
+		</div>
+	);
+}
+
+function Meter({ value, tone = "accent" }: { value: number; tone?: "accent" | "warn" | "danger" | "ok" }) {
+	const width = Math.min(100, Math.max(0, Number.isFinite(value) ? value : 0));
+	return (
+		<div className="agent-meter">
+			<div className={`agent-meter-fill is-${tone}`} style={{ width: `${width}%` }} />
+		</div>
+	);
+}
+
+function StatTile({
+	label,
+	value,
+	detail,
+	tone,
+	icon,
+}: {
+	label: string;
+	value: React.ReactNode;
+	detail: React.ReactNode;
+	tone?: "ok" | "warn" | "danger" | "neutral";
+	icon: React.ReactNode;
+}) {
+	return (
+		<div className={`agent-stat is-${tone ?? "neutral"}`}>
+			<div className="agent-stat-top">
+				<span>{label}</span>
+				<span className="agent-stat-icon">{icon}</span>
+			</div>
+			<strong className="agent-stat-value">{value}</strong>
+			<span className="agent-stat-detail">{detail}</span>
 		</div>
 	);
 }
@@ -142,30 +159,27 @@ function ActionButton({
 	onClick,
 	disabled,
 	active,
+	tone = "default",
+	icon,
+	className,
 }: {
 	children: React.ReactNode;
 	onClick: () => void;
 	disabled?: boolean;
 	active?: boolean;
+	tone?: "default" | "danger" | "primary";
+	icon?: React.ReactNode;
+	className?: string;
 }) {
 	return (
 		<button
 			type="button"
 			onClick={onClick}
 			disabled={disabled}
-			style={{
-				padding: "6px 11px",
-				borderRadius: 7,
-				border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
-				background: active ? "var(--accent-soft)" : "var(--bg)",
-				color: active ? "var(--accent)" : "var(--text)",
-				fontSize: 12,
-				fontWeight: active ? 600 : 500,
-				cursor: disabled ? "default" : "pointer",
-				opacity: disabled ? 0.55 : 1,
-			}}
+			className={`agent-action-btn is-${tone}${active ? " is-active" : ""}${className ? ` ${className}` : ""}`}
 		>
-			{children}
+			{icon && <span className="agent-action-icon">{icon}</span>}
+			<span>{children}</span>
 		</button>
 	);
 }
@@ -444,463 +458,462 @@ export function AgentSurface({
 				? `使用率 ${Math.round(systemTelemetry.cpu.usagePercent)}% · ${systemTelemetry.cpu.cores} 核`
 				: "未提供"
 		: "未提供";
+	const autonomousLabel = loading || !safety
+		? "—"
+		: safety.autonomousActionAllowed
+			? "允许"
+			: "禁止";
+	const budgetPercent = budget
+		? budget.total_limit === 0
+			? "交互不限"
+			: `${Math.round(usageRatio * 100)}%`
+		: "—";
 
 	return (
-		<div
-			className="agent-surface-container"
-			style={{
-				display: "flex",
-				flexDirection: "column",
-				height: "100%",
-				padding: "24px 32px",
-				background: "var(--bg)",
-				color: "var(--text)",
-				overflowY: "auto",
-				gap: "20px",
-			}}
-		>
-			<div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16 }}>
-				<div>
-					<div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-						<Bot size={20} style={{ color: "var(--accent)" }} />
-						<span style={{ fontSize: 20, fontWeight: 700, letterSpacing: "-0.3px" }}>
-							Agent 控制中心
-						</span>
-						<span
-							style={{
-								display: "inline-flex",
-								alignItems: "center",
-								gap: 5,
-								padding: "3px 9px",
-								borderRadius: 12,
-								fontSize: 11,
-								fontWeight: 600,
-								background: isHealthy
-									? "var(--ok-soft, rgba(16, 185, 129, 0.12))"
-									: "var(--warn-soft, rgba(249, 115, 22, 0.12))",
-								color: isHealthy
-									? "var(--ok, #10b981)"
-									: "var(--warn, #d97706)",
-								border: `1px solid ${isHealthy ? "var(--ok, #10b981)" : "var(--warn, #d97706)"}`,
-							}}
-						>
-							● {circuitState}
-						</span>
-					</div>
-					<p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--text-secondary)" }}>
-						当前智能体的运行态、安全熔断、资源预算与硬约束
-					</p>
-				</div>
-				<button
-					type="button"
-					onClick={() => void refreshAll()}
-					disabled={loading}
-					style={{
-						display: "inline-flex",
-						alignItems: "center",
-						gap: 6,
-						padding: "6px 12px",
-						borderRadius: 8,
-						background: "var(--bg-elevated)",
-						border: "1px solid var(--border)",
-						color: "var(--text)",
-						fontSize: 12,
-						cursor: loading ? "default" : "pointer",
-					}}
-				>
-					<RefreshCw size={13} className={loading ? "spin" : ""} />
-					<span>刷新状态</span>
-				</button>
-			</div>
-
-			{loadError && (
-				<div role="alert" style={{ color: "var(--warn, #d97706)", fontSize: 12.5 }}>
-					安全状态获取失败，当前状态未知：{loadError}。请点击“刷新状态”重试。
-				</div>
-			)}
-
-			{/* Durable SuperAgent work lives here, not in the composer: the chat composer belongs to
-			    the swarm lanes, this page owns background tickets, worker profiles and triggers. */}
-			<Card title="SuperAgent 工单" icon={<Zap size={14} color="var(--ok, #10b981)" />}>
-				<p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.55 }}>
-					脱离对话的后台工单：隔离 worktree 执行、Worker Profile、审批与触发规则。对话里的多智能体协同走「泳道」。
-				</p>
-				<SuperagentPanel threadId={selectedInstanceId} />
-			</Card>
-
-			<Card title="Controls" icon={<Zap size={14} color="var(--accent)" />}>
-				<div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-					<ActionButton
-						disabled={Boolean(actionBusy)}
-						onClick={() =>
-							void runAction(
-								"restart",
-								() => desktopApi.restartDaemon(),
-								"daemon 已重启",
-							)
-						}
-					>
-						重启 daemon
-					</ActionButton>
-					<ActionButton
-						disabled={Boolean(actionBusy)}
-						onClick={() =>
-							void runAction(
-								"stop",
-								() => desktopApi.stopDaemon(),
-								"daemon 已停止",
-							)
-						}
-					>
-						停止 daemon
-					</ActionButton>
-					<ActionButton
-						disabled={Boolean(actionBusy)}
-						onClick={() =>
-							void runAction(
-								"start",
-								() => desktopApi.startDaemon(),
-								"daemon 已启动",
-							)
-						}
-					>
-						启动 daemon
-					</ActionButton>
-					<ActionButton
-						disabled={Boolean(actionBusy)}
-						onClick={() =>
-							void runAction(
-								"prune",
-								() => desktopApi.pruneStoppedInstances(),
-								(result) => {
-									const data = result as { deleted?: number };
-									return `已清理 ${data.deleted ?? 0} 条已停止会话`;
-								},
-							)
-						}
-					>
-						清理已停止会话
-					</ActionButton>
-					{selectedInstanceId && (
-						<ActionButton
-							disabled={Boolean(actionBusy)}
-							onClick={() =>
-								void runAction(
-									"abort-session",
-									() =>
-										desktopApi.abortConversation(
-											selectedInstanceId,
-											"agent_control_center",
-										),
-									"已停止当前会话",
-								)
-							}
-						>
-							停止当前会话
-						</ActionButton>
-					)}
-					{onNavigate && (
-						<ActionButton onClick={() => onNavigate("capabilities")}>
-							模型与服务设置
-						</ActionButton>
-					)}
-				</div>
-
-				{actionNotice && (
-					<div style={{ fontSize: 12, color: "var(--ok, #10b981)" }}>
-						{actionNotice}
-					</div>
-				)}
-				{actionError && (
-					<div role="alert" style={{ fontSize: 12, color: "var(--danger, #ef4444)" }}>
-						{actionError}
-					</div>
-				)}
-			</Card>
-
-			<div
-				style={{
-					display: "grid",
-					gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-					gap: 16,
-				}}
-			>
-				<Card title="Runtime" icon={<Activity size={14} color="var(--accent)" />}>
-					{liveSnapshot ? (
-						<div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-							<Row
-								label="守护进程"
-								value={liveSnapshot.daemonRunning ? "运行中" : "已停止"}
-							/>
-							<Row
-								label="会话"
-								value={`${instances.length} 条 · ${online} 在线 · ${codeSessions} code / ${chatSessions} chat`}
-							/>
-							<Row
-								label="任务"
-								value={`${taskActive} 活跃 · ${taskPaused} 暂停`}
-							/>
-							<Row
-								label="任务运行"
-								value={`${runRunning} 运行 · ${runQueued} 排队 · ${runSucceeded} 成功 · ${runFailed} 失败`}
-							/>
-							<Row
-								label="最近活动"
-								value={
-									latestActivity
-										? new Date(latestActivity).toLocaleString()
-										: "未提供"
-								}
-							/>
-							<Row
-								label="会话索引"
-								value={
-									health?.sessionsIndexed === undefined
-										? "未提供"
-										: health.sessionsIndexed
-											? "已索引"
-											: "未索引"
-								}
-							/>
-							<Row label="版本" value={health?.version ?? "未提供"} />
-							<Row
-								label="运行时长"
-								value={
-									health?.uptimeMs === undefined
-										? "未提供"
-										: formatUptime(health.uptimeMs)
-								}
-							/>
+		<div className="agent-surface-container">
+			<div className="agent-surface-inner">
+				<header className="agent-hero">
+					<div className="agent-hero-main">
+						<div className="agent-hero-icon">
+							<Bot size={22} />
 						</div>
-					) : (
-						<div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>
-							未获取运行快照
-						</div>
-					)}
-				</Card>
-
-				<Card title="Reliability" icon={<Shield size={14} color="var(--accent)" />}>
-					<div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-						<Row
-							label="熔断器状态"
-							value={
-								<span style={{ color: isHealthy ? "var(--ok, #10b981)" : "var(--warn, #d97706)" }}>
+						<div className="agent-hero-copy">
+							<div className="agent-hero-title-row">
+								<h1>Agent 控制中心</h1>
+								<span
+									className={`agent-status-pill ${isHealthy ? "is-ok" : loading ? "is-loading" : "is-warn"}`}
+								>
+									<i className="agent-status-dot" />
 									{circuitState}
 								</span>
-							}
-						/>
-						<Row label="执行失败次数" value={failures} />
-						<Row label="探针恢复" value={recovery} />
-						<Row
-							label="自主执行"
-							value={
-								safety
-									? safety.autonomousActionAllowed
-										? "允许"
-										: "禁止"
-									: "未获取"
-							}
-						/>
+							</div>
+							<p>当前智能体的运行态、安全熔断、资源预算与硬约束</p>
+						</div>
 					</div>
-				</Card>
-
-				<Card title="Resource Budget" icon={<Cpu size={14} color="var(--accent)" />}>
-					<div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-						{budget?.period && <small style={{ color: "var(--text-secondary)" }}>每日运行预算 · UTC {budget.period}</small>}
-						<div>
-							<div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
-								<span>个人智能层</span>
-								<span style={{ fontFamily: "monospace", color: "var(--text-secondary)" }}>
-									{budget?.personal_used?.toLocaleString() ?? "—"} /{" "}
-									{budget?.personal_limit === 0 ? "不限" : budget?.personal_limit?.toLocaleString() ?? "—"} tok
-								</span>
-							</div>
-							<div style={{ height: 6, background: "var(--border-subtle)", borderRadius: 3, overflow: "hidden" }}>
-								<div
-									style={{
-										width: `${budget?.personal_limit ? Math.min(100, Math.round((budget.personal_used / budget.personal_limit) * 100)) : 0}%`,
-										height: "100%",
-										background: "var(--warn, #d97706)",
-									}}
-								/>
-							</div>
-						</div>
-						<div>
-							<div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
-								<span>执行核心层</span>
-								<span style={{ fontFamily: "monospace", color: "var(--text-secondary)" }}>
-									{budget?.execution_used?.toLocaleString() ?? "—"} /{" "}
-									{budget?.execution_limit?.toLocaleString() ?? "—"} tok
-								</span>
-							</div>
-							<div style={{ height: 6, background: "var(--border-subtle)", borderRadius: 3, overflow: "hidden" }}>
-								<div
-									style={{
-										width: `${Math.min(100, Math.round(((budget?.execution_used ?? 0) / (budget?.execution_limit || 1)) * 100))}%`,
-										height: "100%",
-										background: "var(--accent)",
-									}}
-								/>
-							</div>
-						</div>
-						<Row
-							label="剩余 / 使用率"
-							value={
-								budget
-									? budget.total_limit === 0 ? "交互不限" : `${budget.total_remaining.toLocaleString()} tok · ${Math.round(usageRatio * 100)}%${budget.is_critical ? "（警戒）" : ""}`
-									: "—"
-							}
-						/>
-					</div>
-				</Card>
-
-				<Card title="Constraints" icon={<Terminal size={14} color="var(--accent)" />}>
-					{constraints ? (
-						<div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-							<Row label="超时" value={`${constraints.timeoutMs}ms`} />
-							<Row
-								label="内存"
-								value={
-									constraints.memoryLimitMb > 0
-										? `${constraints.memoryLimitMb}MB`
-										: "未限制"
-								}
-							/>
-							<Row label="重试上限" value={`${constraints.retryBudget} 次`} />
-							<Row label="工具轮次" value={constraints.toolCallLimit} />
-							<Row label="并发限制" value={constraints.concurrencyLimit} />
-							{safety?.workerMemoryBudget && <Row
-								label="Worker RSS 预留"
-								value={`${Math.ceil(safety.workerMemoryBudget.reservedRssLimitBytes / 1048576).toLocaleString()} / ${Math.ceil(safety.workerMemoryBudget.maxReservedRssBytes / 1048576).toLocaleString()} MiB · ${safety.workerMemoryBudget.activeProcessTrees}/${safety.workerMemoryBudget.maxProcessTrees} 树`}
-							/>}
-							<Row
-								label="输出上限"
-								value={
-									constraints.outputLimitBytes > 0
-										? `${constraints.outputLimitBytes} bytes`
-										: "未限制"
-								}
-							/>
-							<Row label="递归深度" value={`${constraints.recursiveAgentDepth} 层`} />
-							<Row
-								label="全局熔断"
-								value={constraints.globalKillSwitch ? "已开启" : "未开启"}
-							/>
-							<ActionButton
-								onClick={() => { void toggleGlobalKillSwitch(); }}
-								disabled={loading || actionBusy !== undefined}
-								active={constraints.globalKillSwitch}
-							>
-								{actionBusy === "kill-switch" ? "正在切换…" : constraints.globalKillSwitch ? "解除全局强停" : "立即停止所有 Agent"}
-							</ActionButton>
-						</div>
-					) : (
-						<div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>
-							未获取安全约束
-						</div>
-					)}
-				</Card>
-
-				<Card title="System" icon={<Cpu size={14} color="var(--accent)" />}>
-					{systemTelemetry ? (
-						<div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-							<div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-								<div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-									<span>内存</span>
-									<span style={{ fontFamily: "monospace", color: "var(--text-secondary)" }}>
-										{systemTelemetry.memory.usedGb.toFixed(1)} /{" "}
-										{systemTelemetry.memory.totalGb.toFixed(1)} GB ·{" "}
-										{Math.round(systemTelemetry.memory.usagePercent)}%
-									</span>
-								</div>
-								<div style={{ height: 6, background: "var(--border-subtle)", borderRadius: 3, overflow: "hidden" }}>
-									<div
-										style={{
-											width: `${Math.min(100, Math.max(0, systemTelemetry.memory.usagePercent))}%`,
-											height: "100%",
-											background:
-												systemTelemetry.memory.usagePercent >= 85
-													? "var(--danger, #ef4444)"
-													: "var(--accent)",
-										}}
-									/>
-								</div>
-							</div>
-							<Row label="CPU" value={cpuSummary} />
-							<Row
-								label="处理器"
-								value={systemTelemetry.cpu.model || "未提供"}
-							/>
-							{systemTelemetry.disk && (
-								<Row
-									label="磁盘"
-									value={`${systemTelemetry.disk.usedGb.toFixed(0)} / ${systemTelemetry.disk.totalGb.toFixed(0)} GB · ${Math.round(systemTelemetry.disk.usagePercent)}%`}
-								/>
-							)}
-							{systemTelemetry.battery?.hasBattery && (
-								<Row
-									label="电池"
-									value={`${systemTelemetry.battery.percentage ?? "?"}%${systemTelemetry.battery.charging ? " · 充电中" : ""}`}
-								/>
-							)}
-						</div>
-					) : (
-						<div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>
-							未获取系统遥测
-						</div>
-					)}
-				</Card>
-
-				<Card title="Jev Guard" icon={<Shield size={14} color="var(--accent)" />}>
-					{jevStatus ? (
-						<div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-							<Row label="状态" value={jevStatus.status} />
-							{ev ? (
-								<>
-									<Row label="拦截命令" value={ev.blockedCommands ?? "未提供"} />
-									<Row label="自动修复" value={ev.autoPatchedCommands ?? "未提供"} />
-									<Row label="用户确认" value={ev.userConfirmedCommands ?? "未提供"} />
-									<Row label="脱敏密钥" value={ev.secretsRedacted ?? "未提供"} />
-									<Row label="节省 tokens" value={ev.estimatedTokensSaved ?? "未提供"} />
-									<Row label="LoopBreaker" value={`${ev.loopBreaks ?? 0} 次`} />
-									<Row
-										label="近期拦截 / 推演"
-										value={`${ev.recentBlocks?.length ?? 0} / ${ev.recentDreams?.length ?? 0}`}
-									/>
-								</>
-							) : (
-								<div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>
-									未提供 Jev 遥测
-								</div>
-							)}
-						</div>
-					) : (
-						<div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>
-							未获取 Jev 状态
-						</div>
-					)}
-				</Card>
-			</div>
-
-			<div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11.5, color: "var(--text-tertiary)" }}>
-				<AlertCircle size={13} />
-				<span>这里只展示实时状态；模型、底座与权限配置在「设置」中修改。</span>
-				{onNavigate && (
 					<button
 						type="button"
-						onClick={() => onNavigate("capabilities")}
-						style={{
-							border: 0,
-							background: "transparent",
-							color: "var(--accent)",
-							cursor: "pointer",
-							fontSize: 11.5,
-							padding: 0,
-						}}
+						className="agent-refresh-btn"
+						onClick={() => void refreshAll()}
+						disabled={loading}
 					>
-						打开设置
+						<RefreshCw size={14} className={loading ? "spin" : ""} />
+						<span>刷新状态</span>
 					</button>
+				</header>
+
+				{loadError && (
+					<div role="alert" className="agent-alert">
+						<AlertCircle size={15} />
+						<span>安全状态获取失败，当前状态未知：{loadError}。请点击“刷新状态”重试。</span>
+					</div>
 				)}
+
+				<div className="agent-stats">
+					<StatTile
+						label="运行状态"
+						icon={<Shield size={14} />}
+						tone={isHealthy ? "ok" : loading ? "neutral" : "warn"}
+						value={circuitState}
+						detail={`自主执行 ${autonomousLabel}${failures !== "—" ? ` · 失败 ${failures}` : ""}`}
+					/>
+					<StatTile
+						label="会话"
+						icon={<Server size={14} />}
+						tone="neutral"
+						value={liveSnapshot ? `${instances.length}` : "—"}
+						detail={liveSnapshot ? `${online} 在线 · ${codeSessions} code / ${chatSessions} chat` : "未获取运行快照"}
+					/>
+					<StatTile
+						label="任务运行"
+						icon={<Activity size={14} />}
+						tone={runFailed > 0 ? "warn" : "neutral"}
+						value={liveSnapshot ? `${runRunning} 运行` : "—"}
+						detail={liveSnapshot ? `${runQueued} 排队 · ${taskActive} 活跃 · ${taskPaused} 暂停` : "未获取运行快照"}
+					/>
+					<StatTile
+						label="预算使用"
+						icon={<Cpu size={14} />}
+						tone={budget?.is_critical ? "danger" : "neutral"}
+						value={budgetPercent}
+						detail={budget ? (budget.total_limit === 0 ? "交互不限" : `剩余 ${budget.total_remaining.toLocaleString()} tok`) : "—"}
+					/>
+				</div>
+
+				<div className="agent-layout">
+					<div className="agent-main-col">
+						{/* Durable SuperAgent work lives here, not in the composer: the chat composer belongs to
+						    the swarm lanes, this page owns background tickets, worker profiles and triggers. */}
+						<Card
+							title="SuperAgent 工单"
+							icon={<Zap size={14} />}
+							meta={<span className="agent-card-hint">隔离 worktree · Worker Profile · 审批与触发</span>}
+						>
+							<p className="agent-card-desc">
+								脱离对话的后台工单：隔离 worktree 执行、Worker Profile、审批与触发规则。对话里的多智能体协同走「泳道」。
+							</p>
+							<SuperagentPanel threadId={selectedInstanceId} />
+						</Card>
+
+						<div className="agent-duo">
+							<Card title="Runtime" icon={<Activity size={14} />}>
+								{liveSnapshot ? (
+									<div className="agent-rows">
+										<Row
+											label="守护进程"
+											value={
+												<span className={liveSnapshot.daemonRunning ? "agent-text-ok" : "agent-text-warn"}>
+													{liveSnapshot.daemonRunning ? "运行中" : "已停止"}
+												</span>
+											}
+										/>
+										<Row
+											label="会话"
+											value={`${instances.length} 条 · ${online} 在线 · ${codeSessions} code / ${chatSessions} chat`}
+										/>
+										<Row
+											label="任务"
+											value={`${taskActive} 活跃 · ${taskPaused} 暂停`}
+										/>
+										<Row
+											label="任务运行"
+											value={`${runRunning} 运行 · ${runQueued} 排队 · ${runSucceeded} 成功 · ${runFailed} 失败`}
+										/>
+										<Row
+											label="最近活动"
+											value={
+												latestActivity
+													? new Date(latestActivity).toLocaleString()
+													: "未提供"
+											}
+										/>
+										<Row
+											label="会话索引"
+											value={
+												health?.sessionsIndexed === undefined
+													? "未提供"
+													: health.sessionsIndexed
+														? "已索引"
+														: "未索引"
+											}
+										/>
+										<Row label="版本" value={health?.version ?? "未提供"} />
+										<Row
+											label="运行时长"
+											value={
+												health?.uptimeMs === undefined
+													? "未提供"
+													: formatUptime(health.uptimeMs)
+											}
+										/>
+									</div>
+								) : (
+									<div className="agent-empty">未获取运行快照</div>
+								)}
+							</Card>
+
+							<Card title="Reliability" icon={<Shield size={14} />}>
+								<div className="agent-rows">
+									<Row
+										label="熔断器状态"
+										value={
+											<span className={isHealthy ? "agent-text-ok" : "agent-text-warn"}>
+												{circuitState}
+											</span>
+										}
+									/>
+									<Row label="执行失败次数" value={failures} />
+									<Row label="探针恢复" value={recovery} />
+									<Row label="自主执行" value={autonomousLabel} />
+								</div>
+							</Card>
+						</div>
+
+						<div className="agent-duo">
+							<Card title="System" icon={<Cpu size={14} />}>
+								{systemTelemetry ? (
+									<div className="agent-rows">
+										<div className="agent-meter-block">
+											<div className="agent-meter-head">
+												<span>内存</span>
+												<span className="agent-mono">
+													{systemTelemetry.memory.usedGb.toFixed(1)} /{" "}
+													{systemTelemetry.memory.totalGb.toFixed(1)} GB ·{" "}
+													{Math.round(systemTelemetry.memory.usagePercent)}%
+												</span>
+											</div>
+											<Meter
+												value={systemTelemetry.memory.usagePercent}
+												tone={systemTelemetry.memory.usagePercent >= 85 ? "danger" : "accent"}
+											/>
+										</div>
+										<Row label="CPU" value={cpuSummary} />
+										<Row
+											label="处理器"
+											value={systemTelemetry.cpu.model || "未提供"}
+										/>
+										{systemTelemetry.disk && (
+											<Row
+												label="磁盘"
+												value={`${systemTelemetry.disk.usedGb.toFixed(0)} / ${systemTelemetry.disk.totalGb.toFixed(0)} GB · ${Math.round(systemTelemetry.disk.usagePercent)}%`}
+											/>
+										)}
+										{systemTelemetry.battery?.hasBattery && (
+											<Row
+												label="电池"
+												value={`${systemTelemetry.battery.percentage ?? "?"}%${systemTelemetry.battery.charging ? " · 充电中" : ""}`}
+											/>
+										)}
+									</div>
+								) : (
+									<div className="agent-empty">未获取系统遥测</div>
+								)}
+							</Card>
+
+							<Card title="Jev Guard" icon={<Shield size={14} />}>
+								{jevStatus ? (
+									<div className="agent-rows">
+										<Row label="状态" value={jevStatus.status} />
+										{ev ? (
+											<>
+												<Row label="拦截命令" value={ev.blockedCommands ?? "未提供"} />
+												<Row label="自动修复" value={ev.autoPatchedCommands ?? "未提供"} />
+												<Row label="用户确认" value={ev.userConfirmedCommands ?? "未提供"} />
+												<Row label="脱敏密钥" value={ev.secretsRedacted ?? "未提供"} />
+												<Row label="节省 tokens" value={ev.estimatedTokensSaved ?? "未提供"} />
+												<Row label="LoopBreaker" value={`${ev.loopBreaks ?? 0} 次`} />
+												<Row
+													label="近期拦截 / 推演"
+													value={`${ev.recentBlocks?.length ?? 0} / ${ev.recentDreams?.length ?? 0}`}
+												/>
+											</>
+										) : (
+											<div className="agent-empty">未提供 Jev 遥测</div>
+										)}
+									</div>
+								) : (
+									<div className="agent-empty">未获取 Jev 状态</div>
+								)}
+							</Card>
+						</div>
+					</div>
+
+					<aside className="agent-side-col">
+						<Card title="Controls" icon={<Sliders size={14} />}>
+							<div className="agent-action-grid">
+								<ActionButton
+									tone="primary"
+									icon={<RefreshCw size={13} />}
+									disabled={Boolean(actionBusy)}
+									onClick={() =>
+										void runAction(
+											"restart",
+											() => desktopApi.restartDaemon(),
+											"daemon 已重启",
+										)
+									}
+								>
+									重启 daemon
+								</ActionButton>
+								<ActionButton
+									tone="danger"
+									icon={<Square size={12} />}
+									disabled={Boolean(actionBusy)}
+									onClick={() =>
+										void runAction(
+											"stop",
+											() => desktopApi.stopDaemon(),
+											"daemon 已停止",
+										)
+									}
+								>
+									停止 daemon
+								</ActionButton>
+								<ActionButton
+									icon={<Play size={13} />}
+									disabled={Boolean(actionBusy)}
+									onClick={() =>
+										void runAction(
+											"start",
+											() => desktopApi.startDaemon(),
+											"daemon 已启动",
+										)
+									}
+								>
+									启动 daemon
+								</ActionButton>
+								<ActionButton
+									icon={<Trash2 size={13} />}
+									disabled={Boolean(actionBusy)}
+									onClick={() =>
+										void runAction(
+											"prune",
+											() => desktopApi.pruneStoppedInstances(),
+											(result) => {
+												const data = result as { deleted?: number };
+												return `已清理 ${data.deleted ?? 0} 条已停止会话`;
+											},
+										)
+									}
+								>
+									清理已停止会话
+								</ActionButton>
+								{selectedInstanceId && (
+									<ActionButton
+										tone="danger"
+										icon={<Square size={12} />}
+										disabled={Boolean(actionBusy)}
+										onClick={() =>
+											void runAction(
+												"abort-session",
+												() =>
+													desktopApi.abortConversation(
+														selectedInstanceId,
+														"agent_control_center",
+													),
+												"已停止当前会话",
+											)
+										}
+									>
+										停止当前会话
+									</ActionButton>
+								)}
+								{onNavigate && (
+									<ActionButton
+										icon={<Settings size={13} />}
+										onClick={() => onNavigate("capabilities")}
+									>
+										模型与服务设置
+									</ActionButton>
+								)}
+							</div>
+
+							{actionNotice && (
+								<div role="status" className="agent-action-notice is-ok">
+									{actionNotice}
+								</div>
+							)}
+							{actionError && (
+								<div role="alert" className="agent-action-notice is-error">
+									{actionError}
+								</div>
+							)}
+						</Card>
+
+						<Card title="Resource Budget" icon={<Cpu size={14} />}>
+							<div className="agent-budget">
+								{budget?.period && (
+									<small className="agent-budget-period">每日运行预算 · UTC {budget.period}</small>
+								)}
+								<div className="agent-meter-block">
+									<div className="agent-meter-head">
+										<span>个人智能层</span>
+										<span className="agent-mono">
+											{budget?.personal_used?.toLocaleString() ?? "—"} /{" "}
+											{budget?.personal_limit === 0 ? "不限" : budget?.personal_limit?.toLocaleString() ?? "—"} tok
+										</span>
+									</div>
+									<Meter
+										value={budget?.personal_limit ? (budget.personal_used / budget.personal_limit) * 100 : 0}
+										tone="warn"
+									/>
+								</div>
+								<div className="agent-meter-block">
+									<div className="agent-meter-head">
+										<span>执行核心层</span>
+										<span className="agent-mono">
+											{budget?.execution_used?.toLocaleString() ?? "—"} /{" "}
+											{budget?.execution_limit?.toLocaleString() ?? "—"} tok
+										</span>
+									</div>
+									<Meter
+										value={((budget?.execution_used ?? 0) / (budget?.execution_limit || 1)) * 100}
+										tone="accent"
+									/>
+								</div>
+								<Row
+									label="剩余 / 使用率"
+									value={
+										budget
+											? budget.total_limit === 0
+												? "交互不限"
+												: `${budget.total_remaining.toLocaleString()} tok · ${Math.round(usageRatio * 100)}%${budget.is_critical ? "（警戒）" : ""}`
+											: "—"
+									}
+								/>
+							</div>
+						</Card>
+
+						<Card title="Constraints" icon={<Terminal size={14} />}>
+							{constraints ? (
+								<div className="agent-constraints">
+									<div className="agent-rows">
+										<Row label="超时" value={`${constraints.timeoutMs}ms`} />
+										<Row
+											label="内存"
+											value={
+												constraints.memoryLimitMb > 0
+													? `${constraints.memoryLimitMb}MB`
+													: "未限制"
+											}
+										/>
+										<Row label="重试上限" value={`${constraints.retryBudget} 次`} />
+										<Row label="工具轮次" value={constraints.toolCallLimit} />
+										<Row label="并发限制" value={constraints.concurrencyLimit} />
+										{safety?.workerMemoryBudget && (
+											<Row
+												label="Worker RSS 预留"
+												value={`${Math.ceil(safety.workerMemoryBudget.reservedRssLimitBytes / 1048576).toLocaleString()} / ${Math.ceil(safety.workerMemoryBudget.maxReservedRssBytes / 1048576).toLocaleString()} MiB · ${safety.workerMemoryBudget.activeProcessTrees}/${safety.workerMemoryBudget.maxProcessTrees} 树`}
+											/>
+										)}
+										<Row
+											label="输出上限"
+											value={
+												constraints.outputLimitBytes > 0
+													? `${constraints.outputLimitBytes} bytes`
+													: "未限制"
+											}
+										/>
+										<Row label="递归深度" value={`${constraints.recursiveAgentDepth} 层`} />
+										<Row
+											label="全局熔断"
+											value={
+												<span className={constraints.globalKillSwitch ? "agent-text-danger" : "agent-text-ok"}>
+													{constraints.globalKillSwitch ? "已开启" : "未开启"}
+												</span>
+											}
+										/>
+									</div>
+									<ActionButton
+										tone="danger"
+										className="agent-kill-switch"
+										icon={<AlertCircle size={14} />}
+										onClick={() => { void toggleGlobalKillSwitch(); }}
+										disabled={loading || actionBusy !== undefined}
+										active={constraints.globalKillSwitch}
+									>
+										{actionBusy === "kill-switch" ? "正在切换…" : constraints.globalKillSwitch ? "解除全局强停" : "立即停止所有 Agent"}
+									</ActionButton>
+								</div>
+							) : (
+								<div className="agent-empty">未获取安全约束</div>
+							)}
+						</Card>
+					</aside>
+				</div>
+
+				<footer className="agent-footnote">
+					<AlertCircle size={14} />
+					<span>这里只展示实时状态；模型、底座与权限配置在「设置」中修改。</span>
+					{onNavigate && (
+						<button
+							type="button"
+							className="agent-footnote-link"
+							onClick={() => onNavigate("capabilities")}
+						>
+							打开设置
+						</button>
+					)}
+				</footer>
 			</div>
 		</div>
 	);
