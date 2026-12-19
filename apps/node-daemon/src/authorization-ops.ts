@@ -571,7 +571,8 @@ export function listCapabilitySecurityRecords(limit = 100): CapabilitySecurityRe
 				g.revoked_at AS revokedAt, g.revoke_reason AS revokeReason
 				FROM capability_grants g JOIN execution_mandates m ON m.id=g.mandate_id ORDER BY g.issued_at DESC LIMIT ?`).all(boundedLimit) as Record<string, unknown>[]).map((grant) => ({ ...grant, constraints: JSON.parse(String(grant.constraints)) as unknown }));
 		const actions = db.prepare(`SELECT id, mandate_id AS mandateId, grant_id AS grantId, capability, action, resource,
-				arguments_digest AS argumentsDigest, state, decision_reason AS decisionReason, policy_revision AS policyRevision,
+				arguments_digest AS argumentsDigest, target_content_hash AS targetContentHash, snapshot_path AS snapshotPath,
+				consumed_at AS consumedAt, state, decision_reason AS decisionReason, policy_revision AS policyRevision,
 				requested_at AS requestedAt, decided_at AS decidedAt, completed_at AS completedAt
 				FROM action_authorizations ORDER BY requested_at DESC LIMIT ?`).all(boundedLimit) as Record<string, unknown>[];
 		const approvals = db.prepare(`SELECT id, action_authorization_id AS authorizationId, session_id AS sessionId,
@@ -627,6 +628,14 @@ export function digestActionArguments(value: string | Uint8Array): string {
 
 /** Hash a file's current contents; null means it does not exist. */
 export async function readTargetContentHash(absolutePath: string): Promise<string | null> {
+	// A directory is not a missing file: reject it here with a readable message
+	// instead of surfacing a bare EISDIR from the hash stream.
+	try {
+		if ((await stat(absolutePath)).isDirectory()) throw new Error(`Target is a directory, not a file: ${absolutePath}`);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	}
 	return await new Promise((resolvePromise, rejectPromise) => {
 		const hash = createHash("sha256");
 		const stream = createReadStream(absolutePath);

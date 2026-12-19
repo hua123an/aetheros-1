@@ -1,3 +1,4 @@
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -731,9 +732,27 @@ export interface MaintenancePruneReport {
 	conversationTraces: number;
 	approvalRequests: number;
 	actionAuthorizations: number;
+	approvalSnapshots: number;
 	memoryEvolutionLog: number;
 	totalDeleted: number;
 	vacuumed: boolean;
+}
+
+/**
+ * Remove rollback mirrors whose authorization row no longer exists. Snapshot
+ * retention follows the authorization itself, so the directories cannot grow
+ * forever or outlive the audit record that explains them.
+ */
+function pruneApprovalSnapshots(liveAuthorizationIds: ReadonlySet<string>): number {
+	const root = join(dataDir, "file-snapshots");
+	if (!existsSync(root)) return 0;
+	let removed = 0;
+	for (const entry of readdirSync(root)) {
+		if (liveAuthorizationIds.has(entry)) continue;
+		try { rmSync(join(root, entry), { recursive: true, force: true }); removed += 1; }
+		catch { /* a mirror locked by another writer is retried on the next maintenance pass */ }
+	}
+	return removed;
 }
 
 /**
@@ -851,6 +870,9 @@ export function pruneMaintenanceTables(options: {
 			db.exec("ROLLBACK");
 			throw error;
 		}
+		const approvalSnapshots = pruneApprovalSnapshots(new Set(
+			(db.prepare("SELECT id FROM action_authorizations").all() as Array<{ id: string }>).map((row) => row.id),
+		));
 		const totalDeleted =
 			securityAudit +
 			deliveredOutbox +
@@ -879,6 +901,7 @@ export function pruneMaintenanceTables(options: {
 			conversationTraces,
 			approvalRequests,
 			actionAuthorizations,
+			approvalSnapshots,
 			memoryEvolutionLog,
 			totalDeleted,
 			vacuumed,

@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { beforeEach, test } from "vitest";
 
 // 环境隔离必须先于 dist 模块加载：paths.js 在模块加载时求值 AETHER_DIR / AETHER_DB_PATH。
 process.env.AETHER_DIR = await mkdtemp(join(tmpdir(), "aether-mem-eval-"));
 // 语义路共用真实模型缓存（只读），数据库则完全隔离在临时 AETHER_DIR 内。
-process.env.AETHER_MODEL_CACHE = "/Users/huaan/.aether/models";
+process.env.AETHER_MODEL_CACHE = join(homedir(), ".aether", "models");
 
 const { writeMemoryEntry } = await import("../dist/memory-ops.js");
 const { getSemanticMemoryStatus, searchSemanticMemory } = await import("../dist/semantic-memory.js");
