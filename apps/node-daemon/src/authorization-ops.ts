@@ -761,6 +761,20 @@ export function listPendingApprovalRequests(sessionId?: string): DurableApproval
 	const db = openDatabase();
 	const now = new Date().toISOString();
 	try {
+		// Sweep overdue pending approvals while anyone lists the inbox: a durable
+		// approval that timed out must not remain "pending" forever without a timer.
+		const overdue = db.prepare("SELECT id, action_authorization_id AS authorizationId FROM security_approval_requests WHERE state='pending' AND expires_at <= ?").all(now) as Array<{ id: string; authorizationId: string }>;
+		if (overdue.length > 0) {
+			db.exec("BEGIN IMMEDIATE");
+			try {
+				for (const row of overdue) {
+					db.prepare("UPDATE security_approval_requests SET state='expired', decided_at=? WHERE id=? AND state='pending'").run(now, row.id);
+					db.prepare("UPDATE action_authorizations SET state='expired', decision_reason='Approval expired before decision', decided_at=? WHERE id=? AND state IN ('pending','authorized')").run(now, row.authorizationId);
+					audit(db, LOCAL_OWNER, "approval.expired", row.id, { authorizationId: row.authorizationId }, now);
+				}
+				db.exec("COMMIT");
+			} catch (error) { try { db.exec("ROLLBACK"); } catch { /* closed */ } throw error; }
+		}
 		const rows = db.prepare(`SELECT ${DURABLE_APPROVAL_COLUMNS}
 			FROM security_approval_requests r JOIN action_authorizations a ON a.id = r.action_authorization_id
 			WHERE r.state = 'pending' AND r.expires_at > ?${sessionId ? " AND r.session_id = ?" : ""}

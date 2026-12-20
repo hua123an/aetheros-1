@@ -533,7 +533,6 @@ async function hashReferencedCommandFiles(command: string, cwd: string): Promise
 		if (typeof token !== "string") continue;
 		const raw = token.trim();
 		if (!raw || raw.startsWith("-") || raw.includes("$") || raw.includes("*") || raw.includes("?")) continue;
-		if (!/[\/.]/.test(raw)) continue;
 		const absolute = resolve(cwd, raw);
 		if (seen.has(absolute)) continue;
 		seen.add(absolute);

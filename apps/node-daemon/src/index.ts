@@ -392,12 +392,18 @@ async function repairDanglingToolCalls(sessionId: string): Promise<void> {
 	}
 }
 
-async function resumeSuspendedApproval(requestId: string): Promise<void> {
+async function resumeSuspendedApproval(requestId: string, attempt = 0): Promise<void> {
 	const approval = getApprovalRequest(requestId);
 	if (!approval || approval.state !== "approved") return;
 	const session = (await readSessions()).find((item) => item.sessionId === approval.sessionId);
 	if (!session) return;
-	if (activeTurns.has(approval.sessionId) || activeDispatches.has(approval.sessionId)) return;
+	if (activeTurns.has(approval.sessionId) || activeDispatches.has(approval.sessionId)) {
+		// The session is busy with another turn; retry shortly instead of dropping the
+		// human's approval on the floor.
+		if (attempt < 150) setTimeout(() => { void resumeSuspendedApproval(requestId, attempt + 1); }, 2_000);
+		else console.warn(`[approval] session ${approval.sessionId} stayed busy; approval ${requestId} remains reusable`);
+		return;
+	}
 	await repairDanglingToolCalls(approval.sessionId);
 	const history = await readAgentHistory(approval.sessionId);
 	const prompt = `[系统] 用户已批准之前挂起的工具调用：${approval.toolName}（参数摘要 ${approval.argumentsDigest.slice(0, 12)}）。请继续完成原任务；如需再次执行该操作，请原样重试同一调用（参数保持一致），系统会直接放行，不会再次询问。`;
