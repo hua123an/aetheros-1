@@ -145,7 +145,12 @@ export function NowSurface({
 			}
 		};
 		void refreshBriefing(true);
-		const handler = () => void refreshBriefing(false);
+		const handler = () => {
+			void refreshBriefing(false);
+			// Proactive scans and card decisions change the action-card snapshot too;
+			// without this the Today surface kept stale "open" cards until a manual reload.
+			void reload();
+		};
 		if (typeof window !== "undefined") window.addEventListener("aether:proactive", handler);
 		return () => {
 			current = false;
