@@ -665,6 +665,14 @@ const NODE_MIGRATIONS: NodeMigration[] = [{
 		ensureColumn(db, "security_approval_requests", "resume_payload_json", "TEXT");
 		db.exec("CREATE INDEX IF NOT EXISTS idx_security_approval_session ON security_approval_requests(session_id, state, requested_at DESC)");
 	},
+}, {
+	version: 29,
+	name: "approval_resume_reusable",
+	apply(db) {
+		// Only an approval decided after its waiting turn was gone may be reused by a
+		// resumed turn; a normal in-turn approval stays single-use for that exact call.
+		ensureColumn(db, "security_approval_requests", "resume_reusable", "INTEGER NOT NULL DEFAULT 0");
+	},
 }];
 
 /** Create the legacy-compatible SQLite schema before daemon workers touch storage. */

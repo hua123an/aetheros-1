@@ -37,6 +37,7 @@ test("a pending approval survives restart, extends its mandate, and is reused ex
 
 		// The decision lands with no live waiter (turn is gone after restart).
 		assert.equal(security.finishSecurityApprovalRequest(requestId, "approved"), true);
+		security.markApprovalReusable(requestId);
 
 		// The resumed turn re-issues the same call under a fresh mandate.
 		const resumedMandate = await security.beginExecutionMandate({ source: "resume-test", cwd: workspace, objective: "resume", codingMode: true });

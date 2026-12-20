@@ -15,7 +15,7 @@ import { initializeNodeDatabase, pruneMaintenanceTables, pruneStaleRunArtifacts 
 import { deleteMcpServer, importPiMcpConfiguration, listMcpServerConfigs, readMcpConfigurationText, saveMcpConfigurationText, setMcpServerEnabled, upsertMcpServer } from "./mcp-config.js";
 import { appAuthorizationStatus, appMcpMount, appOAuthRedirectUri, appRemoteMount, authorizeRemoteApp, beginAppAuthorization, disconnectApp, listAppCatalog, saveAppCredentials, saveAppToken, saveMailboxAccount, setAppMountHandlers, setLegacyAppReader } from "./app-auth.js";
 import { admitGatewayExecution, attachGatewayExecutionMandate, finishGatewayExecution, getGatewayExecution, listGatewayExecutions, recoverInterruptedGatewayExecutions, type GatewayExecution } from "./gateway-execution-ops.js";
-import { APPROVAL_TTL_MS, assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, createSecurityApprovalRequest, digestActionArguments, extendMandateForAuthorization, finishSecurityApprovalRequest, getApprovalRequest, listCapabilitySecurityRecords, listPendingApprovalRequests, recoverInterruptedMandates, registerMandateRevocationHandler, reuseDurableApproval, revokeCapabilityGrant, updateActionAuthorization, type DurableApproval } from "./authorization-ops.js";
+import { APPROVAL_TTL_MS, assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, createSecurityApprovalRequest, digestActionArguments, extendMandateForAuthorization, finishSecurityApprovalRequest, getApprovalRequest, listCapabilitySecurityRecords, listPendingApprovalRequests, markApprovalReusable, recoverInterruptedMandates, registerMandateRevocationHandler, reuseDurableApproval, revokeCapabilityGrant, updateActionAuthorization, type DurableApproval } from "./authorization-ops.js";
 import { createWorldIdentityLink, deleteWorldRetentionPolicy, getWorldEntity, getWorldLiveSnapshot, listRuntimeEvents, listWorkspaceWorldSummaries, listWorldObservations, listWorldRetentionPolicies, pruneExpiredWorldObservations, recordWorldObservation, revokeWorldIdentityLink, upsertWorldRetentionPolicy, worldEntityIdFor } from "./world-model-ops.js";
 import { refreshWorldSensorsNow, startWorldSensors } from "./world-sensors.js";
 import { clearRememberedToolApprovals } from "./authorization-ops.js";
@@ -327,7 +327,10 @@ function respondToJevApproval(sessionId: string, requestId: string, approved: bo
 	if (!durable || durable.sessionId !== sessionId || durable.state !== "pending") return false;
 	const persisted = finishSecurityApprovalRequest(requestId, approved ? "approved" : "denied", remember);
 	emitSessionEvent(sessionId, { type: "jev_confirmation_resolved", requestId, state: !persisted ? "expired" : approved ? "approved" : "denied" });
-	if (approved && persisted) void resumeSuspendedApproval(requestId);
+	if (approved && persisted) {
+		markApprovalReusable(requestId);
+		void resumeSuspendedApproval(requestId);
+	}
 	return persisted;
 }
 
@@ -3309,4 +3312,12 @@ if (injectedFault === "uncaught" || injectedFault === "rejection") {
 process.on("SIGINT", beginShutdown);
 process.on("SIGTERM", beginShutdown);
 
-void main();
+main().catch((error) => {
+	// Startup failures (for example another daemon already owning the socket) are
+	// reported cleanly; leave the live socket untouched and exit non-zero.
+	const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+	const message = error instanceof Error ? error.message : String(error);
+	logDaemonEvent("error", `daemon startup failed: ${detail}`);
+	console.error(`[daemon] startup failed: ${message}`);
+	process.exit(1);
+});

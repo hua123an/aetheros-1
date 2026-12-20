@@ -750,6 +750,14 @@ export function listPendingApprovalRequests(sessionId?: string): DurableApproval
 }
 
 /** A single approval in any state; the resume path reads it after the decision lands. */
+/** Mark a durable approval as the one-time grant for a resumed turn. */
+export function markApprovalReusable(requestId: string): void {
+	const db = openDatabase();
+	try {
+		db.prepare("UPDATE security_approval_requests SET resume_reusable=1 WHERE id=? AND state='approved'").run(requestId);
+	} finally { db.close(); }
+}
+
 export function getApprovalRequest(requestId: string): DurableApproval | undefined {
 	const db = openDatabase();
 	try {
@@ -803,11 +811,13 @@ export function reuseDurableApproval(authorizationId: string, sessionId: string,
 		const prior = db.prepare(`SELECT r.id AS requestId, a.id AS priorAuthorizationId
 			FROM security_approval_requests r JOIN action_authorizations a ON a.id = r.action_authorization_id
 			WHERE r.session_id=? AND r.tool_name=? AND r.state='approved' AND r.expires_at>?
+			AND r.resume_reusable=1
 			AND a.arguments_digest=? AND a.target_content_hash IS ? AND a.consumed_at IS NULL
 			ORDER BY r.decided_at DESC LIMIT 1`).get(sessionId, toolName, now, current.digest, current.targetHash) as { requestId: string; priorAuthorizationId: string } | undefined;
 		if (!prior) { db.exec("COMMIT"); return false; }
 		const consumed = db.prepare("UPDATE action_authorizations SET consumed_at=? WHERE id=? AND consumed_at IS NULL").run(now, prior.priorAuthorizationId);
 		if (Number(consumed.changes) !== 1) { db.exec("COMMIT"); return false; }
+		db.prepare("UPDATE security_approval_requests SET resume_reusable=0 WHERE id=?").run(prior.requestId);
 		const approved = db.prepare("UPDATE action_authorizations SET state='approved', decision_reason='Reused a durable user approval', decided_at=? WHERE id=? AND state IN ('pending','authorized')").run(now, authorizationId);
 		if (Number(approved.changes) !== 1) { db.exec("ROLLBACK"); return false; }
 		audit(db, LOCAL_OWNER, "approval.reused", authorizationId, { requestId: prior.requestId, priorAuthorizationId: prior.priorAuthorizationId }, now);

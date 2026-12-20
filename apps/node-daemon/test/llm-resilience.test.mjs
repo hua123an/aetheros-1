@@ -236,7 +236,7 @@ describe("installLlmResilience", () => {
 		expect(calls).toBe(2);
 		expect(final.stopReason).toBe("stop");
 		await collect(runtime.streamSimple(model, context, { disableContinuation: true }));
-		expect(plain).toBe(1 + 2 + 1);
+		expect(plain).toBe(2 + 1);
 		restore();
 		expect(typeof runtime.streamSimple).toBe("function");
 	});

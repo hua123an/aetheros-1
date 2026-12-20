@@ -449,7 +449,7 @@ export function MemorySurface({
 					className={`context-tab ${activeDomain === "knowledge" ? "active" : ""}`}
 				>
 					<BookOpen size={14} />
-					<span>项目知识</span>
+					<span>项目知识 · {meta?.projectCount ?? entries.length}</span>
 				</button>
 				<button
 					type="button"
@@ -472,6 +472,8 @@ export function MemorySurface({
 							onQueryChange={(category, page) => setPersonalMemoryQuery({ category, page })}
 							loading={loadingPersonal}
 						onRefresh={() => void loadPersonalAgentData()}
+						projectMemoryCount={meta?.projectCount ?? entries.length}
+						onShowProjectKnowledge={() => setActiveDomain("knowledge")}
 					/>
 				)}
 

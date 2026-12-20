@@ -439,6 +439,10 @@ function applyNumericSignals(facts: LlmErrorFacts, signals: Set<LlmErrorSignal>)
 
 function applyMessageSignals(message: string, facts: LlmErrorFacts, signals: Set<LlmErrorSignal>): void {
   if (/\brequest was aborted\b/i.test(message)) facts.explicitAbort = true;
+  if (effectiveHttpStatus(facts) === undefined) {
+    const statusMatch = /\b(?:HTTP\s*)?([1-5]\d{2})\b/i.exec(message);
+    if (statusMatch && /\bHTTP\b/i.test(message)) facts.httpStatus = Number(statusMatch[1]);
+  }
   if (/\b429\b/u.test(message) || /rate[_\s-]?limit(?:ed)?/i.test(message)) facts.httpStatus ??= 429;
   if (LLM_OVERLOADED_MESSAGE_RE.test(message)) {
     facts.httpStatus ??= 529;
@@ -446,9 +450,14 @@ function applyMessageSignals(message: string, facts: LlmErrorFacts, signals: Set
   }
   if (LLM_TRANSIENT_SERVER_ERROR_TYPE_RE.test(message)) signals.add('server_error');
   if (/\b(?:2045|2046|2047|1039|1041)\b/u.test(message)) signals.add('tpm_rate_limit');
-  if (LLM_USAGE_LIMIT_UPSTREAM_STATUS_CODE_RE.test(message) || /usage[_\s-](?:limit[_\s-])?(?:reached|exceeded|not[_\s-]included)/i.test(message))
+  if (
+    LLM_USAGE_LIMIT_UPSTREAM_STATUS_CODE_RE.test(message) ||
+    /usage[_\s-](?:limit[_\s-])?(?:reached|exceeded|not[_\s-]included)/i.test(message) ||
+    // OpenAI-style 429: "You exceeded your current quota, please check your plan and billing details."
+    /exceeded (?:your|the) (?:current )?quota|check your plan and billing|quota (?:exceeded|exhausted)|billing (?:limit|details)/i.test(message)
+  )
     signals.add('usage_limit');
-  if (/\b(?:1400010161|1008)\b/u.test(message) || /credits?\s+exhausted|insufficient\s+balance/i.test(message))
+  if (/\b(?:1400010161|1008)\b/u.test(message) || /credits?\s+exhausted|insufficient\s+balance|insufficient[_\s]quota/i.test(message))
     signals.add('credits_exhausted');
   if (ABORT_MESSAGE_RE.test(message) || TRANSIENT_TIMEOUT_MESSAGE_RE.test(message) || CHROMIUM_TIMEOUT_MESSAGE_RE.test(message))
     facts.timeout = true;

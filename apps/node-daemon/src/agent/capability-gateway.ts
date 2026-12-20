@@ -1,6 +1,6 @@
 import { access as fsAccess, mkdir as fsMkdir, readdir, readFile, realpath, stat, writeFile as fsWriteFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
 import { createBashTool, createEditTool, createFindTool, createGrepTool, createLocalBashOperations, createLsTool, createReadTool, createWriteTool, detectSupportedImageMimeTypeFromFile, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { checkJevCommand, checkJevFilePath } from "../jev-ops.js";
@@ -268,6 +268,47 @@ export function wrapWorkspaceReadCapabilities<T extends { name: string; execute:
 	});
 }
 
+function globToRegExp(pattern: string): RegExp {
+	const normalized = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
+	let source = "";
+	for (let index = 0; index < normalized.length; index += 1) {
+		const char = normalized[index];
+		if (char === "*") {
+			if (normalized[index + 1] === "*") {
+				index += 1;
+				if (normalized[index + 1] === "/") { index += 1; source += "(?:.*/)?"; }
+				else source += ".*";
+			} else source += "[^/]*";
+		} else if (char === "?") source += "[^/]";
+		else source += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+	}
+	return new RegExp(`^${source}$`, "i");
+}
+
+/** Node-side fallback for the Pi `find` tool when the `fd` binary is unavailable. */
+async function globWorkspaceFiles(root: string, pattern: string, limit: number): Promise<string[]> {
+	const normalized = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
+	const hasSlash = normalized.includes("/");
+	const matcher = globToRegExp(normalized);
+	const results: string[] = [];
+	const walk = async (directory: string, relativeDir: string): Promise<void> => {
+		if (results.length >= limit) return;
+		let entries;
+		try { entries = await readdir(directory, { withFileTypes: true }); }
+		catch { return; }
+		for (const entry of entries) {
+			if (results.length >= limit) return;
+			if (entry.name === "node_modules" || entry.name === ".git") continue;
+			const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+			if (entry.isDirectory()) { await walk(join(directory, entry.name), relativePath); continue; }
+			if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+			if (matcher.test(hasSlash ? relativePath : entry.name)) results.push(join(directory, entry.name));
+		}
+	};
+	await walk(root, "");
+	return results;
+}
+
 export async function createPiCodingCapabilityTools(cwd: string, mandateId: string | (() => string), requestApproval?: JevApprovalHandler, permissionMode: "bypass" | "workspace" = "workspace"): Promise<ToolDefinition[]> {
 	const resolveMandateId = typeof mandateId === "function" ? mandateId : () => mandateId;
 	const root = await realpath(resolve(cwd));
@@ -425,7 +466,13 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 	const grepTool = createGrepTool(root, { operations: {
 		isDirectory: async (path) => (await stat(await safePath(path))).isDirectory(),
 	} });
-	const rawFindTool = createFindTool(root);
+	const rawFindTool = createFindTool(root, { operations: {
+		exists: async (path) => {
+			try { await stat(await safePath(path)); return true; }
+			catch { return false; }
+		},
+		glob: async (pattern, cwd, options) => await globWorkspaceFiles(cwd, pattern, options.limit),
+	} });
 	const findTool = {
 		...rawFindTool,
 		execute: async (callId: string, params: { pattern: string; path?: string; limit?: number }, signal?: AbortSignal, onUpdate?: any) => {

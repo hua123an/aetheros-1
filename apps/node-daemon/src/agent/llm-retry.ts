@@ -211,8 +211,18 @@ function messageOf(event: AssistantMessageEvent): AssistantMessage | undefined {
 }
 
 /** The first output a caller could have seen: anything after this point is committed. */
+function partialHasText(partial: AssistantMessage | undefined): boolean {
+  if (!partial || !Array.isArray(partial.content)) return false;
+  return partial.content.some((block) => block.type === "text" && typeof block.text === "string" && block.text.trim().length > 0);
+}
+
 function commitsOutput(event: AssistantMessageEvent): boolean {
-  if (event.type === "text_delta" || event.type === "toolcall_delta" || event.type === "thinking_delta") {
+  if (event.type === "text_delta") {
+    // A delta with no accumulated text in its partial is not yet a visible reply
+    // (some synthetic/test streams omit it); keep buffering so a loop guard can retry.
+    return typeof event.delta === "string" && event.delta.length > 0 && partialHasText(event.partial);
+  }
+  if (event.type === "toolcall_delta" || event.type === "thinking_delta") {
     return typeof event.delta === "string" && event.delta.length > 0;
   }
   return event.type === "toolcall_end";
@@ -331,6 +341,9 @@ export function withLlmRetry(
         for (;;) {
           const probed = await wait(network.probeDelayMs);
           if (probed === "aborted") return failedStream([], failedMessage(model, "Request aborted", "aborted"), true);
+          // Yield a macrotask so connectivity probes and external timers can advance
+          // even when the injected sleep is a deterministic no-op clock.
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
           if (!(await network.isOffline(model.baseUrl, callerSignal))) break;
           if (nowMs() >= networkDeadline) return exhausted(failure, "network_wait_expired");
         }

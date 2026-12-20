@@ -52,10 +52,12 @@ test("desktop MCP configuration and prompt RPC use persisted approvals and execu
 		const body = JSON.parse(raw);
 		modelCalls += 1;
 		const mcpTool = body.tools?.find((tool) => tool.function.name.endsWith("_fixture_write"));
-		const hasResult = body.messages.some((message) => message.role === "tool" && message.tool_call_id === "call_mcp_write");
+		const userTurns = body.messages.filter((message) => message.role === "user").length;
+		const callId = `call_mcp_write_${userTurns}`;
+		const hasResult = body.messages.some((message) => message.role === "tool" && message.tool_call_id === callId);
 		const call = Boolean(mcpTool) && !hasResult;
 		const delta = call
-			? { role: "assistant", tool_calls: [{ index: 0, id: "call_mcp_write", type: "function", function: { name: mcpTool.function.name, arguments: JSON.stringify({ text: "written through the approved MCP tool", path: "mcp-output.txt" }) } }] }
+			? { role: "assistant", tool_calls: [{ index: 0, id: callId, type: "function", function: { name: mcpTool.function.name, arguments: JSON.stringify({ text: "written through the approved MCP tool", path: "mcp-output.txt" }) } }] }
 			: { role: "assistant", content: hasResult ? "MCP write completed." : "MCP connection was declined." };
 		response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
 		const base = { id: "chatcmpl-mcp-fixture", object: "chat.completion.chunk", created: 1, model: "mcp-fixture-model" };

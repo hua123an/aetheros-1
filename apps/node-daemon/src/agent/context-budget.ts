@@ -48,8 +48,10 @@ export function resolveDynamicMaxTokens(input: DynamicMaxTokensInput): number | 
   const requested = configuredMaxTokens !== undefined && configuredMaxTokens > 0 ? configuredMaxTokens : contextWindow;
   const remaining = contextWindow - estimatedContextTokens - CONTEXT_MARGIN_TOKENS;
   if (remaining >= requested) return configuredMaxTokens;
-  const floor = Math.max(1, Math.min(MIN_OUTPUT_TOKENS, requested));
-  return Math.max(floor, Math.min(requested, Math.floor(remaining)));
+  // Already at/over the window edge: clamping output cannot rescue the request, and
+  // a tiny max_tokens would truncate the reply; let Pi's overflow recovery handle it.
+  if (remaining <= 0) return configuredMaxTokens;
+  return Math.max(1, Math.min(requested, Math.floor(remaining)));
 }
 
 /**
