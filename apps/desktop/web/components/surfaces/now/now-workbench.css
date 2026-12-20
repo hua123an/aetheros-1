@@ -621,6 +621,69 @@
 	text-overflow: ellipsis;
 }
 
+
+.now-check-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 0 0 auto;
+}
+
+.now-approve {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	height: 28px;
+	padding: 0 11px;
+	border-radius: 8px;
+	border: 1px solid var(--accent);
+	background: var(--accent);
+	color: var(--accent-contrast);
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+	white-space: nowrap;
+	transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.now-approve:hover:not(:disabled) {
+	background: var(--accent-hover);
+	border-color: var(--accent-hover);
+}
+
+.now-approve:active:not(:disabled) {
+	transform: translateY(1px);
+}
+
+.now-approve:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+
+.now-dismiss-text {
+	border: 0;
+	background: transparent;
+	color: var(--text-muted);
+	font-family: inherit;
+	font-size: 12px;
+	padding: 4px 7px;
+	border-radius: 6px;
+	cursor: pointer;
+	transition: color 140ms ease, background 140ms ease;
+}
+
+.now-dismiss-text:hover:not(:disabled) {
+	color: var(--danger);
+	background: var(--danger-soft);
+}
+
+.now-dismiss-text:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
 /* ── Compact Right Context Card Blocks ────────────────────────────────────── */
 .now-rail-block {
 	display: flex;

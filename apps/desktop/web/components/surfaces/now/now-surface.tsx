@@ -13,7 +13,6 @@ import {
 	RefreshCw,
 	Sparkles,
 	Target,
-	X,
 	Zap,
 } from "../../icons.tsx";
 import type { GitStatusResult } from "../../../types.ts";
@@ -595,15 +594,6 @@ export function NowSurface({
 							<ul className="now-checklist">
 								{groupedCards.slice(0, 4).map((group) => (
 									<li key={group.key} title={group.summary}>
-										<button
-											type="button"
-											className="now-check"
-											aria-label={`执行建议：${group.title}`}
-											disabled={Boolean(busyCardId)}
-											onClick={() => void handleExecuteCards(group.key, group.cards)}
-										>
-											{busyCardId === group.key ? <Circle size={12} /> : <Check size={12} />}
-										</button>
 										<span className="now-check-label">
 											<span className="now-check-title">
 												{group.title}
@@ -613,15 +603,31 @@ export function NowSurface({
 												<span className="now-check-meta">{group.summary}</span>
 											)}
 										</span>
-										<button
-											type="button"
-											className="now-check-dismiss"
-											aria-label={`忽略建议：${group.title}`}
-											disabled={Boolean(busyCardId)}
-											onClick={() => void handleDismissCards(group.key, group.cards)}
-										>
-											<X size={12} />
-										</button>
+										<div className="now-check-actions">
+											<button
+												type="button"
+												className="now-approve"
+												disabled={Boolean(busyCardId)}
+												onClick={() => void handleExecuteCards(group.key, group.cards)}
+											>
+												{busyCardId === group.key ? <Circle size={12} /> : <Check size={12} />}
+												<span>
+													{busyCardId === group.key
+														? "处理中…"
+														: group.cards.length > 1
+															? `批准执行 ×${group.cards.length}`
+															: "批准执行"}
+												</span>
+											</button>
+											<button
+												type="button"
+												className="now-dismiss-text"
+												disabled={Boolean(busyCardId)}
+												onClick={() => void handleDismissCards(group.key, group.cards)}
+											>
+												忽略
+											</button>
+										</div>
 									</li>
 								))}
 							</ul>
