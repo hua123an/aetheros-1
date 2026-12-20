@@ -200,9 +200,12 @@ export function scanEvolutionAnomalies(samples: EvolutionTurnSample[], now = new
 
 /** Scan once, write proposal cards. Returns how many new/refreshed cards were raised. */
 export async function runEvolutionScan(): Promise<number> {
+	const { closeSupersededEvolutionCards, upsertProactiveActionCard } = await import("./storage.js");
+	// Daily ids otherwise leave one near-identical card per rule forever; keep the
+	// newest decision per rule and dismiss older open duplicates.
+	closeSupersededEvolutionCards();
 	const proposals = scanEvolutionAnomalies(readRecentEvolutionSamples());
 	if (proposals.length === 0) return 0;
-	const { upsertProactiveActionCard } = await import("./storage.js");
 	let raised = 0;
 	for (const proposal of proposals) {
 		const payload = {
