@@ -2054,12 +2054,33 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const goal = typeof op.goal === "string" ? op.goal.trim() : "";
 						const role = typeof op.role === "string" && op.role.trim() ? op.role.trim() : "Codebase Explorer";
 						const cwd = resolve(typeof op.cwd === "string" && op.cwd.trim() ? op.cwd : defaultWorkspacePath());
+						const parentSessionId = typeof op.sessionId === "string" && op.sessionId.trim() ? op.sessionId.trim() : undefined;
+						const btwId = typeof op.requestId === "string" && op.requestId.trim() ? op.requestId.trim() : randomUUID();
 						if (!goal || Buffer.byteLength(goal) > 32_000) throw new Error("goal must be non-empty and at most 32000 bytes");
 						const timeout = typeof op.timeout_secs === "number" && Number.isFinite(op.timeout_secs) ? Math.max(0, Math.min(3600, Math.trunc(op.timeout_secs))) : 0;
 						const tools = await createFilesystemCapabilityTools(cwd);
 						const prompt = `You are an ephemeral read-only subagent. Role: ${role}. Explore the workspace to answer the goal. Do not modify files or claim changes. Return a concise, evidence-based summary with relevant file paths.\n\nGoal:\n${goal}`;
-						const result = await runPiTurn({ cwd, prompt, tools, ...(timeout > 0 ? { signal: AbortSignal.timeout(timeout * 1000) } : {}) });
-						respond(socket, id, { success: true, role, goal, summary: result.text.trim() });
+						const emitBtw = (payload: Record<string, unknown>) => {
+							if (parentSessionId) emitSessionEvent(parentSessionId, { type: "btw_event", btwId, role, goal: goal.slice(0, 200), ...payload });
+						};
+						emitBtw({ phase: "started", at: Date.now() });
+						try {
+							const result = await runPiTurn({
+								cwd, prompt, tools,
+								...(timeout > 0 ? { signal: AbortSignal.timeout(timeout * 1000) } : {}),
+								onEvent: (event: { type?: string; toolName?: unknown; args?: unknown; isError?: unknown; message?: { role?: string; content?: unknown } }) => {
+									if (event.type === "tool_execution_start" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_start", toolName: event.toolName, args: summarizeTurnPayload(event.args) });
+									else if (event.type === "tool_execution_end" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_end", toolName: event.toolName, isError: event.isError === true });
+									else if (event.type === "message_end" && event.message?.role === "assistant") emitBtw({ phase: "step", step: "message", text: summarizeTurnPayload(event.message.content) });
+								},
+							});
+							const summary = result.text.trim();
+							emitBtw({ phase: "done", at: Date.now(), text: summary });
+							respond(socket, id, { success: true, role, goal, summary });
+						} catch (error) {
+							emitBtw({ phase: "failed", at: Date.now(), error: error instanceof Error ? error.message : String(error) });
+							throw error;
+						}
 						break;
 					}
 					case "write_memory":

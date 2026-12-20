@@ -922,6 +922,10 @@ export function App() {
 				void refresh();
 				return;
 			}
+			if (eventType === "btw_event") {
+				window.dispatchEvent(new CustomEvent("aether:btw-event", { detail: payload.event }));
+				return;
+			}
 			if (eventType === "desktop_notification") {
 				void refresh();
 				setExtensionNotice({ id: crypto.randomUUID(), message: String(event.message ?? event.title ?? "任务状态已更新"), type: "info" });
