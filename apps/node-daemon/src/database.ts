@@ -885,6 +885,10 @@ export function pruneMaintenanceTables(options: {
 							FROM world_observations
 						) WHERE rowNumber > 5000
 					)
+					AND id NOT IN (SELECT observation_id FROM world_attribute_projection
+						UNION SELECT observation_id FROM world_relations
+						UNION SELECT observation_id FROM world_relation_projection)
+					AND id NOT IN (SELECT evidence_observation_id FROM world_identity_links WHERE evidence_observation_id IS NOT NULL)
 				`).run().changes ?? 0,
 			);
 
