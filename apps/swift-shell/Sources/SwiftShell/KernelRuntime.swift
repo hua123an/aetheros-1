@@ -210,7 +210,29 @@ enum KernelRuntime {
         try mdata.write(to: manifestURL)
 
         _ = try KernelRuntime.switchActiveKernel(runtimeRoot: runtimeRoot, targetReleaseDir: releaseDir)
+        KernelRuntime.pruneOldReleases(runtimeRoot: runtimeRoot)
         return (releaseId, version)
+    }
+
+    /// Keep the active, previous, and two newest other releases; drop older release directories.
+    static func pruneOldReleases(runtimeRoot: String) {
+        let fm = FileManager.default
+        let releasesDir = runtimeRoot + "/releases"
+        guard let names = try? fm.contentsOfDirectory(atPath: releasesDir) else { return }
+        let active = shellReadLinkF(runtimeRoot + "/current").map { URL(fileURLWithPath: $0).lastPathComponent }
+        let previous = shellReadLinkF(runtimeRoot + "/previous").map { URL(fileURLWithPath: $0).lastPathComponent }
+        let sorted = names.filter { !$0.hasPrefix(".") }.sorted(by: >)
+        var keep = Set<String>()
+        if let active { keep.insert(active) }
+        if let previous { keep.insert(previous) }
+        var extras = 0
+        for name in sorted {
+            if keep.contains(name) { continue }
+            if extras < 2 { keep.insert(name); extras += 1 }
+        }
+        for name in sorted where !keep.contains(name) {
+            try? fm.removeItem(atPath: releasesDir + "/" + name)
+        }
     }
 
     /// `realpathSync`-style resolution using `readlink -f`.

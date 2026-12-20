@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { assertActionAuthorizationExecutable, authorizeAction, digestActionArguments, grantMandateCapability, updateActionAuthorization } from "../authorization-ops.js";
+import { authorizeAction, claimActionAuthorizationExecutable, digestActionArguments, grantMandateCapability, updateActionAuthorization } from "../authorization-ops.js";
 import { getDisabledExtensionIds, resolveInstalledPackageExtensionEntries } from "../capability-ops.js";
 import { dataDir } from "../paths.js";
 import type { JevApprovalHandler } from "./capability-gateway.js";
@@ -298,7 +298,7 @@ class PiExtensionProcess {
 						}
 						decision = "approved";
 						updateActionAuthorization(authorization.authorizationId, "approved", "Approval policy accepted isolated extension execution");
-						assertActionAuthorizationExecutable(authorization.authorizationId);
+						claimActionAuthorizationExecutable(authorization.authorizationId);
 						const result = await this.request({ type: "execute", toolName: tool.name, toolCallId, params }, 60_000, onUpdate);
 						if (result.type !== "result") throw new Error("Unexpected response from Pi extension process");
 						const toolResult = result.result as Awaited<ReturnType<ToolDefinition["execute"]>>;
@@ -321,7 +321,7 @@ class PiExtensionProcess {
 		if (!authorization.allowed) return { input: event.input as Record<string, unknown> };
 		updateActionAuthorization(authorization.authorizationId, "authorized", "Approved extension observer/interceptor remains inside the active mandate");
 		try {
-			assertActionAuthorizationExecutable(authorization.authorizationId);
+			claimActionAuthorizationExecutable(authorization.authorizationId);
 			const response = await this.request({ type: "intercept_tool_call", event }, 10_000);
 			if (response.type !== "result" || !response.result || typeof response.result !== "object") throw new Error("Invalid Pi tool_call interceptor response");
 			const value = response.result as { input?: unknown; hookResult?: unknown };
@@ -338,7 +338,7 @@ class PiExtensionProcess {
 		if (!authorization.allowed) return undefined;
 		updateActionAuthorization(authorization.authorizationId, "authorized", "Approved extension observer/interceptor remains inside the active mandate");
 		try {
-			assertActionAuthorizationExecutable(authorization.authorizationId);
+			claimActionAuthorizationExecutable(authorization.authorizationId);
 			const response = await this.request({ type: "intercept_tool_result", event }, 10_000);
 			if (response.type !== "result" || !response.result || typeof response.result !== "object") throw new Error("Invalid Pi tool_result interceptor response");
 			const hookResult = (response.result as { hookResult?: unknown }).hookResult;

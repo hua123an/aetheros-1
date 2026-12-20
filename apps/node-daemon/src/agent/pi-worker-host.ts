@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { getAppSettings } from "../conversation-config.js";
 import { tryAutomaticToolApproval } from "../approval-policy.js";
 import { turnAuditEnabled, writeTurnAudit } from "./turn-audit.js";
-import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, digestActionArguments, registerMandateRevocationHandler, takeMandateRevocationReason, updateActionAuthorization } from "../authorization-ops.js";
+import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, claimActionAuthorizationExecutable, closeExecutionMandate, digestActionArguments, registerMandateRevocationHandler, takeMandateRevocationReason, updateActionAuthorization } from "../authorization-ops.js";
 import { formatForegroundContext } from "../foreground-context.js";
 import { buildRuntimeContextAsync } from "../context-builder.js";
 import { finishMcpServerState, setMcpServerState } from "../mcp-config.js";
@@ -981,7 +981,7 @@ async function runPiTurnWithReservedMemory(
 				if (authorization.allowed) {
 					try {
 						updateActionAuthorization(authorization.authorizationId, "authorized", "Foreground context lookup authorized");
-						assertActionAuthorizationExecutable(authorization.authorizationId);
+						claimActionAuthorizationExecutable(authorization.authorizationId);
 						const foregroundContext = formatForegroundContext();
 						updateActionAuthorization(authorization.authorizationId, "succeeded", "Foreground context lookup completed");
 						if (foregroundContext) {

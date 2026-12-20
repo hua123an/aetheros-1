@@ -9,7 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { mcpOAuthProvider } from "../mcp-oauth.js";
 import { ListRootsRequestSchema, type Tool, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { assertActionAuthorizationExecutable, authorizeAction, digestActionArguments, grantMandateCapability, registerMandateRevocationHandler, updateActionAuthorization } from "../authorization-ops.js";
+import { assertActionAuthorizationExecutable, authorizeAction, claimActionAuthorizationExecutable, digestActionArguments, grantMandateCapability, registerMandateRevocationHandler, updateActionAuthorization } from "../authorization-ops.js";
 import { describeMcpError, finishMcpServerState, readMcpConfiguration, setMcpServerState, type ConfiguredMcpServer, type McpServerState } from "../mcp-config.js";
 import { requestCapabilityApproval, type JevApprovalHandler } from "./capability-gateway.js";
 import { quote } from "shell-quote";
@@ -393,7 +393,7 @@ export async function loadMcpTools(input: {
 			requestSignal.throwIfAborted();
 			updateActionAuthorization(authorization.authorizationId, approved ? "approved" : "denied", approved ? "Approval policy accepted MCP operation" : "MCP approval declined or unavailable");
 			if (!approved) return undefined;
-			assertActionAuthorizationExecutable(authorization.authorizationId);
+			claimActionAuthorizationExecutable(authorization.authorizationId);
 			return authorization.authorizationId;
 		} catch (error) {
 			updateActionAuthorization(authorization.authorizationId, "failed", describeMcpError(server.config, error));

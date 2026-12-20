@@ -255,7 +255,7 @@ export function wrapWorkspaceReadCapabilities<T extends { name: string; execute:
 			if (!authorization.allowed) throw new Error(`Capability Gateway denied workspace read: ${authorization.reason}`);
 			try {
 				updateActionAuthorization(authorization.authorizationId, "authorized", "Mandate and workspace.read grant accepted");
-				assertActionAuthorizationExecutable(authorization.authorizationId);
+				claimActionAuthorizationExecutable(authorization.authorizationId);
 				const result = await execute(...args);
 				const toolError = result && typeof result === "object" && "isError" in result && result.isError === true;
 				updateActionAuthorization(authorization.authorizationId, toolError ? "failed" : "succeeded", toolError ? "Workspace read tool returned an error" : "Workspace read completed");

@@ -15,7 +15,7 @@ import { initializeNodeDatabase, pruneMaintenanceTables, pruneStaleRunArtifacts 
 import { deleteMcpServer, importPiMcpConfiguration, listMcpServerConfigs, readMcpConfigurationText, saveMcpConfigurationText, setMcpServerEnabled, upsertMcpServer } from "./mcp-config.js";
 import { appAuthorizationStatus, appMcpMount, appOAuthRedirectUri, appRemoteMount, authorizeRemoteApp, beginAppAuthorization, disconnectApp, listAppCatalog, saveAppCredentials, saveAppToken, saveMailboxAccount, setAppMountHandlers, setLegacyAppReader } from "./app-auth.js";
 import { admitGatewayExecution, attachGatewayExecutionMandate, finishGatewayExecution, getGatewayExecution, listGatewayExecutions, recoverInterruptedGatewayExecutions, type GatewayExecution } from "./gateway-execution-ops.js";
-import { APPROVAL_TTL_MS, assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, createSecurityApprovalRequest, digestActionArguments, extendMandateForAuthorization, finishSecurityApprovalRequest, getApprovalRequest, listCapabilitySecurityRecords, listPendingApprovalRequests, markApprovalReusable, recoverInterruptedMandates, registerMandateRevocationHandler, reuseDurableApproval, revokeCapabilityGrant, updateActionAuthorization, type DurableApproval } from "./authorization-ops.js";
+import { APPROVAL_TTL_MS, assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, claimActionAuthorizationExecutable, closeExecutionMandate, createSecurityApprovalRequest, digestActionArguments, extendMandateForAuthorization, finishSecurityApprovalRequest, getApprovalRequest, listCapabilitySecurityRecords, listPendingApprovalRequests, markApprovalReusable, recoverInterruptedMandates, registerMandateRevocationHandler, reuseDurableApproval, revokeCapabilityGrant, updateActionAuthorization, type DurableApproval } from "./authorization-ops.js";
 import { createWorldIdentityLink, deleteWorldRetentionPolicy, getWorldEntity, getWorldLiveSnapshot, listRuntimeEvents, listWorkspaceWorldSummaries, listWorldObservations, listWorldRetentionPolicies, pruneExpiredWorldObservations, recordWorldObservation, revokeWorldIdentityLink, upsertWorldRetentionPolicy, worldEntityIdFor } from "./world-model-ops.js";
 import { refreshWorldSensorsNow, startWorldSensors } from "./world-sensors.js";
 import { clearRememberedToolApprovals } from "./authorization-ops.js";
@@ -1782,7 +1782,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 									arguments: { action, cwd, context: context.slice(0, 2_000) },
 								}, controller);
 								if (!approved) throw new Error("Write execution was denied, expired, or could not be approved.");
-								assertActionAuthorizationExecutable(authorizationId);
+								claimActionAuthorizationExecutable(authorizationId);
 								authorizationApproved = true;
 							}
 							const prompt = write

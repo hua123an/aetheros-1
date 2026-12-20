@@ -45,7 +45,7 @@ import { searchSemanticMemory } from "../semantic-memory.js";
 import { memoryOverview } from "../memory-overview.js";
 import { loadMcpTools, resolveMcpTurnWaitMs } from "./mcp-tools.js";
 import { wrapJevTools } from "../jev-runtime.js";
-import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, closeExecutionMandate, digestActionArguments, registerMandateRevocationHandler, updateActionAuthorization, type MandateOutcome } from "../authorization-ops.js";
+import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMandate, claimActionAuthorizationExecutable, closeExecutionMandate, digestActionArguments, registerMandateRevocationHandler, updateActionAuthorization, type MandateOutcome } from "../authorization-ops.js";
 import { buildRuntimeContextAsync } from "../context-builder.js";
 import { getAppSettings, getUserProfile } from "../conversation-config.js";
 import { buildCompactPersonaSection, buildPersonaSection, createPersonaContextExtension } from "./persona-context.js";
@@ -1273,7 +1273,7 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 					if (!authorization.allowed) return { content: [{ type: "text" as const, text: `Memory recall denied: ${authorization.reason}` }], details: undefined, isError: true };
 					try {
 						updateActionAuthorization(authorization.authorizationId, "authorized", "Memory reference recall authorized");
-						assertActionAuthorizationExecutable(authorization.authorizationId);
+						claimActionAuthorizationExecutable(authorization.authorizationId);
 						const page = recallContextMemory(cwd, activeQuery, params.referenceId, offset, 4_000, version, uiSessionId, searchedMemoryReferences.get(params.referenceId));
 						if (!page) throw new Error("Memory reference is not available in the current prompt or has expired");
 						memoryRecallVersions.set(page.id, page.version);
@@ -1296,7 +1296,7 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 				if (!authorization.allowed) throw new Error(authorization.reason);
 				updateActionAuthorization(authorization.authorizationId, "authorized", "Run capability accepted");
 				try {
-					assertActionAuthorizationExecutable(authorization.authorizationId);
+					claimActionAuthorizationExecutable(authorization.authorizationId);
 					const result = await tool.execute(...args);
 					assertActionAuthorizationExecutable(authorization.authorizationId);
 					updateActionAuthorization(authorization.authorizationId, "succeeded", "Tool completed");

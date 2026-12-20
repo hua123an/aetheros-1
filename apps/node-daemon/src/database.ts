@@ -741,6 +741,7 @@ export interface MaintenancePruneReport {
 	approvalRequests: number;
 	actionAuthorizations: number;
 	approvalSnapshots: number;
+	worldObservations: number;
 	memoryEvolutionLog: number;
 	totalDeleted: number;
 	vacuumed: boolean;
@@ -802,6 +803,7 @@ export function pruneMaintenanceTables(options: {
 		let approvalRequests = 0;
 		let actionAuthorizations = 0;
 		let memoryEvolutionLog = 0;
+		let worldObservations = 0;
 		try {
 			securityAudit = Number(
 				db.prepare(`
@@ -873,6 +875,19 @@ export function pruneMaintenanceTables(options: {
 				`).run(evolutionMax).changes ?? 0,
 			);
 
+			// High-frequency sensors otherwise grow this table without bound (~1.2 KB per
+			// observation, tens of thousands per week). Keep the newest 5,000 per source.
+			worldObservations = Number(
+				db.prepare(`
+					DELETE FROM world_observations WHERE id IN (
+						SELECT id FROM (
+							SELECT id, ROW_NUMBER() OVER (PARTITION BY source ORDER BY observed_at DESC, id DESC) AS rowNumber
+							FROM world_observations
+						) WHERE rowNumber > 5000
+					)
+				`).run().changes ?? 0,
+			);
+
 			db.exec("COMMIT");
 		} catch (error) {
 			db.exec("ROLLBACK");
@@ -887,6 +902,7 @@ export function pruneMaintenanceTables(options: {
 			conversationTraces +
 			approvalRequests +
 			actionAuthorizations +
+			worldObservations +
 			memoryEvolutionLog;
 		if (totalDeleted > 0) {
 			try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* best-effort checkpoint */ }
@@ -910,6 +926,7 @@ export function pruneMaintenanceTables(options: {
 			approvalRequests,
 			actionAuthorizations,
 			approvalSnapshots,
+			worldObservations,
 			memoryEvolutionLog,
 			totalDeleted,
 			vacuumed,

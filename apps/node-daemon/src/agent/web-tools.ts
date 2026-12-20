@@ -4,7 +4,7 @@ import { fetch as networkFetch, ProxyAgent } from "undici";
 import { getAppSettings } from "../conversation-config.js";
 import { systemProxy } from "../network-proxy.js";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { assertActionAuthorizationExecutable, authorizeAction, digestActionArguments, updateActionAuthorization } from "../authorization-ops.js";
+import { assertActionAuthorizationExecutable, authorizeAction, claimActionAuthorizationExecutable, digestActionArguments, updateActionAuthorization } from "../authorization-ops.js";
 
 const MAX_RESPONSE_BYTES = 600_000;
 const MAX_TEXT_CHARS = 20_000;
@@ -259,7 +259,7 @@ export function createWebTools(cwd: string, mandateId: string | (() => string)):
 		if (!authorization.allowed) return result(`Web access denied: ${authorization.reason}`, true);
 		try {
 			updateActionAuthorization(authorization.authorizationId, "authorized", "Web read grant accepted");
-			assertActionAuthorizationExecutable(authorization.authorizationId);
+			claimActionAuthorizationExecutable(authorization.authorizationId);
 			const text = await operation();
 			assertActionAuthorizationExecutable(authorization.authorizationId);
 			updateActionAuthorization(authorization.authorizationId, "succeeded", action);

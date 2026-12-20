@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { execFileBounded } from "../bounded-io.js";
 import {
-	assertActionAuthorizationExecutable,
+	claimActionAuthorizationExecutable,
 	authorizeAction,
 	digestActionArguments,
 	updateActionAuthorization,
@@ -144,7 +144,7 @@ export function createMacosTools(
 			}
 			try {
 				updateActionAuthorization(authorization.authorizationId, "authorized", "macOS system snapshot authorized");
-				assertActionAuthorizationExecutable(authorization.authorizationId);
+				claimActionAuthorizationExecutable(authorization.authorizationId);
 				const topLimit = params?.topLimit ?? 8;
 				const [memory, topProcesses, disk, battery, frontmostApp, recentDownloads] = await Promise.all([
 					readSystemMemory(signal),
@@ -211,7 +211,7 @@ export function createMacosTools(
 			}
 			try {
 				updateActionAuthorization(authorization.authorizationId, "authorized", "Spotlight search authorized");
-				assertActionAuthorizationExecutable(authorization.authorizationId);
+				claimActionAuthorizationExecutable(authorization.authorizationId);
 				const query = params.query.trim();
 				if (!query) throw new Error("Spotlight query must not be empty");
 				const args: string[] = [];
@@ -261,7 +261,7 @@ export function createMacosTools(
 			}
 			try {
 				updateActionAuthorization(authorization.authorizationId, "authorized", "Active app context authorized");
-				assertActionAuthorizationExecutable(authorization.authorizationId);
+				claimActionAuthorizationExecutable(authorization.authorizationId);
 				const frontmost = await readFrontmostApp(signal);
 				const result: Record<string, unknown> = {
 					frontmostApp: frontmost?.appName ?? null,
@@ -331,7 +331,7 @@ export function createMacosTools(
 			}
 			try {
 				updateActionAuthorization(authorization.authorizationId, "authorized", "Shortcuts list authorized");
-				assertActionAuthorizationExecutable(authorization.authorizationId);
+				claimActionAuthorizationExecutable(authorization.authorizationId);
 				const { stdout } = await execFileBounded("/usr/bin/shortcuts", ["list"], {
 					timeout: 3000,
 					maxBuffer: 256 * 1024,
@@ -397,7 +397,7 @@ export function createMacosTools(
 					return { content: [{ type: "text", text: `User declined quitting ${appName}.` }], details: undefined, isError: true };
 				}
 				updateActionAuthorization(authorization.authorizationId, "approved", `Approval policy accepted quitting ${appName}`);
-				assertActionAuthorizationExecutable(authorization.authorizationId);
+				claimActionAuthorizationExecutable(authorization.authorizationId);
 
 				const beforeMem = await readSystemMemory(signal);
 				await runJxa(`
@@ -491,7 +491,7 @@ export function createMacosTools(
 					return { content: [{ type: "text", text: `User declined running Shortcut "${name}".` }], details: undefined, isError: true };
 				}
 				updateActionAuthorization(authorization.authorizationId, "approved", `User approved Shortcut ${name}`);
-				assertActionAuthorizationExecutable(authorization.authorizationId);
+				claimActionAuthorizationExecutable(authorization.authorizationId);
 
 				const args = ["run", name];
 				const { stdout, stderr } = await execFileBounded("/usr/bin/shortcuts", args, {
@@ -557,7 +557,7 @@ export function createMacosTools(
 					return { content: [{ type: "text", text: `User declined creating Apple ${params.target}.` }], details: undefined, isError: true };
 				}
 				updateActionAuthorization(authorization.authorizationId, "approved", `Approval policy accepted creating Apple ${params.target}`);
-				assertActionAuthorizationExecutable(authorization.authorizationId);
+				claimActionAuthorizationExecutable(authorization.authorizationId);
 
 				if (params.target === "reminder") {
 					await runJxa(`

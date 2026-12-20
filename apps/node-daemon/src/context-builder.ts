@@ -10,7 +10,7 @@ import {
 	formatRecentSessionsIndex,
 	formatReferencedSessionsContext,
 } from "./session-recall.js";
-import { assertActionAuthorizationExecutable, authorizeAction, digestActionArguments, updateActionAuthorization } from "./authorization-ops.js";
+import { authorizeAction, claimActionAuthorizationExecutable, digestActionArguments, updateActionAuthorization } from "./authorization-ops.js";
 import { formatRuntimeContext, MAX_CONTEXT_CHARS, serializeContextData } from "./context-formatter.js";
 
 function escapeUntrustedText(text: string): string {
@@ -47,7 +47,7 @@ export async function buildRuntimeContextAsync(cwd: string, query = "", mandateI
 		if (!authorization.allowed) return [];
 		try {
 			updateActionAuthorization(authorization.authorizationId, "authorized", "Context Builder World Model lookup authorized");
-			assertActionAuthorizationExecutable(authorization.authorizationId);
+			claimActionAuthorizationExecutable(authorization.authorizationId);
 			const attributes = getScopedWorldAttributes(entityId, scopes);
 			updateActionAuthorization(authorization.authorizationId, "succeeded", `Retrieved ${attributes.length} scoped runtime attributes`);
 			return attributes;
@@ -77,7 +77,7 @@ export async function buildRuntimeContextAsync(cwd: string, query = "", mandateI
 		}
 	}
 	try {
-		if (memoryAuthorizationId) assertActionAuthorizationExecutable(memoryAuthorizationId);
+		if (memoryAuthorizationId) claimActionAuthorizationExecutable(memoryAuthorizationId);
 		if (!mandateId || memoryAuthorizationId) {
 			const lexicalAndGraph = selectContextMemories(workspace, searchQuery, 8, currentSessionId, { crossWorkspace: true });
 			const [semantic, preloadedSessions] = await Promise.all([
