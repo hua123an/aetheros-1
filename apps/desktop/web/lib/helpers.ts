@@ -1335,6 +1335,8 @@ export const LOCAL_SLASH: LocalSlashCommand[] = [
 
 	// 多智能体：/swarm 由 daemon 直接派活，不走模型转述（@ 留给文件引用）
 	{ id: "swarm", match: /^\/swarm(?:\s+([\s\S]+))?$/i, label: "/swarm", hint: "/swarm 修一下 lexer 测试 —— 它自己决定拆几个 agent；单独 /swarm 看谁在等", kind: "insert" },
+	// 旁路子代理：不占用当前回合，完成后把结论并回当前对话
+	{ id: "btw", match: /^\/(btw|旁问)(?:\s+([\s\S]+))?$/i, label: "/btw", hint: "/btw 这个问题 —— 另开只读子代理并行处理，完成后并回前台对话", kind: "action" },
 
 	// 模型与思考配置
 	{ id: "model", match: /^\/(model|模型)(?:\s+([\s\S]+))?$/i, label: "/模型", hint: "切换大模型 [/模型 模型名] 或弹出选择器", kind: "action" },

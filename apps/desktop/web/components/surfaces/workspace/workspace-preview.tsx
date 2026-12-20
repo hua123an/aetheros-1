@@ -1618,8 +1618,37 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 			onNewConversation();
 			return true;
 		}
+		if (lowerCmd === "/btw" || lowerCmd === "/旁问") {
+			if (!args) {
+				setAttachmentNotice("用法：/btw 你的问题或附加任务（另开只读子代理，完成后并回当前对话）");
+				return true;
+			}
+			setAttachmentNotice(`BTW 子代理已启动：${args.slice(0, 80)}${args.length > 80 ? "…" : ""}`);
+			void (async () => {
+				try {
+					const result = await desktopApi.spawnSubagent({
+						goal: args,
+						role: "BTW side agent",
+						...(workspace ? { cwd: workspace } : {}),
+					});
+					const summary = (result.summary ?? "").trim();
+					if (!result.success || !summary) throw new Error(result.error ?? "子代理未返回结论");
+					const merged = `【BTW 子代理结果】\n任务：${args}\n\n${summary}`;
+					if (isWorking && onSteer) {
+						try { await onSteer(merged, [], []); return; } catch { /* foreground ended; fall through */ }
+					}
+					if (onFollowUp) {
+						try { await onFollowUp(merged, [], []); return; } catch { /* queue full; fall through */ }
+					}
+					await onSend(merged, [], []);
+				} catch (error) {
+					setAttachmentNotice(`BTW 子代理失败：${error instanceof Error ? error.message : String(error)}`);
+				}
+			})();
+			return true;
+		}
 		if (lowerCmd === "/help" || lowerCmd === "/帮助") {
-			setAttachmentNotice("快捷命令：/清屏 /压缩 /模型 /思考 /快速 /深度 /模式 /重命名 /导出 /复制 /统计 /记住 /任务 /能力 /技能 /mcp /市场 /运行时");
+			setAttachmentNotice("快捷命令：/清屏 /压缩 /模型 /思考 /快速 /深度 /模式 /重命名 /导出 /复制 /统计 /记住 /任务 /btw /能力 /技能 /mcp /市场 /运行时");
 			return true;
 		}
 		if (lowerCmd === "/remember" || lowerCmd === "/记住") {
@@ -1738,6 +1767,7 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 			local?.id === "mode" ||
 			local?.id === "copy" ||
 			local?.id === "stats" ||
+			local?.id === "btw" ||
 			local?.id === "help"
 		) {
 			void handleLocalSlash(item.label);
