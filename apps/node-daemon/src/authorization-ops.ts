@@ -627,6 +627,26 @@ export function digestActionArguments(value: string | Uint8Array): string {
 }
 
 /** Hash a file's current contents; null means it does not exist. */
+/** Expire an authorization whose recorded target digest no longer matches what is about to run. */
+export function assertTargetHashFresh(authorizationId: string, currentHash: string, message: string): void {
+	const db = openDatabase();
+	const now = new Date().toISOString();
+	try {
+		const row = db.prepare("SELECT target_content_hash AS hash FROM action_authorizations WHERE id=?").get(authorizationId) as { hash: string | null } | undefined;
+		if (!row) throw new Error(`Action authorization not found: ${authorizationId}`);
+		if ((row.hash ?? "") === currentHash) return;
+		db.exec("BEGIN IMMEDIATE");
+		db.prepare(`UPDATE action_authorizations SET state=CASE WHEN state IN ('pending','authorized','approved') THEN 'expired' ELSE state END,
+			decision_reason=?, decided_at=? WHERE id=?`).run(message, now, authorizationId);
+		audit(db, LOCAL_OWNER, "approval.content_stale", authorizationId, { expectedHash: row.hash, actualHash: currentHash }, now);
+		db.exec("COMMIT");
+	} catch (error) {
+		try { db.exec("ROLLBACK"); } catch { /* transaction may already be closed */ }
+		throw error;
+	} finally { db.close(); }
+	throw new Error(message);
+}
+
 export async function readTargetContentHash(absolutePath: string): Promise<string | null> {
 	// A directory is not a missing file: reject it here with a readable message
 	// instead of surfacing a bare EISDIR from the hash stream.

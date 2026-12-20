@@ -2,11 +2,12 @@ import { access as fsAccess, mkdir as fsMkdir, readdir, readFile, realpath, stat
 import { constants as fsConstants } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
+import { parse as parseShellCommand } from "shell-quote";
 import { createBashTool, createEditTool, createFindTool, createGrepTool, createLocalBashOperations, createLsTool, createReadTool, createWriteTool, detectSupportedImageMimeTypeFromFile, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { checkJevCommand, checkJevFilePath } from "../jev-ops.js";
 import { recordJevAuditEvent } from "../jev-runtime.js";
 import { getBackgroundCommand, listBackgroundCommands, startBackgroundCommand } from "./background-bash.js";
-import { assertActionAuthorizationExecutable, assertTargetContentFresh, authorizeAction, claimActionAuthorizationExecutable, digestActionArguments, readTargetContentHash, updateActionAuthorization, writeFileSnapshot } from "../authorization-ops.js";
+import { assertActionAuthorizationExecutable, assertTargetContentFresh, assertTargetHashFresh, authorizeAction, claimActionAuthorizationExecutable, digestActionArguments, readTargetContentHash, updateActionAuthorization, writeFileSnapshot } from "../authorization-ops.js";
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_LIST_ENTRIES = 200;
@@ -433,7 +434,8 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 			const workingDirectory = await safePath(root);
 			// The same mandate/grant gate as the blocking bash tool: a background command is still a
 			// shell command, only detached from the turn.
-			const authorization = authorizeAction({ mandateId: resolveMandateId(), capability: "shell.execute", action: "execute_command", resource: workingDirectory, argumentsDigest: digestActionArguments(command) });
+			const backgroundFilesHash = await hashReferencedCommandFiles(command, workingDirectory);
+			const authorization = authorizeAction({ mandateId: resolveMandateId(), capability: "shell.execute", action: "execute_command", resource: workingDirectory, argumentsDigest: digestActionArguments(command), targetContentHash: backgroundFilesHash });
 			if (!authorization.allowed) return toolResult(`Capability Gateway denied: ${authorization.reason}`, true);
 			let decision: "authorized" | "approved" | "denied" = "authorized";
 			try {
@@ -454,6 +456,7 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 				}
 				updateActionAuthorization(authorization.authorizationId, decision, decision === "approved" ? "Mandate, grant, and user approval accepted" : "Mandate and grant accepted");
 				claimActionAuthorizationExecutable(authorization.authorizationId);
+				assertTargetHashFresh(authorization.authorizationId, await hashReferencedCommandFiles(command, workingDirectory), "Command-referenced files changed during the approval wait; re-approval required");
 				const job = await startBackgroundCommand({ command, cwd: workingDirectory });
 				updateActionAuthorization(authorization.authorizationId, "succeeded", `Background command ${job.id} started`);
 				return toolResult(`Background command started as job ${job.id}. It is detached from this turn and still runs if you stop or switch conversations. Poll it with bash_status(jobId="${job.id}").`);
@@ -519,6 +522,32 @@ export function clampBashTimeout(requested: number | undefined): number {
 }
 
 /** Execute a shell command only after the same policy check used by Pi's Bash tool. */
+/** Digest of files explicitly referenced by a shell command, so an approval cannot go stale silently. */
+async function hashReferencedCommandFiles(command: string, cwd: string): Promise<string> {
+	const entries: Array<[string, string]> = [];
+	let tokens: unknown[] = [];
+	try { tokens = parseShellCommand(command.replace(/\r?\n/g, " ; "), (key) => `$${key}`); }
+	catch { tokens = command.split(/\s+/); }
+	const seen = new Set<string>();
+	for (const token of tokens) {
+		if (typeof token !== "string") continue;
+		const raw = token.trim();
+		if (!raw || raw.startsWith("-") || raw.includes("$") || raw.includes("*") || raw.includes("?")) continue;
+		if (!/[\/.]/.test(raw)) continue;
+		const absolute = resolve(cwd, raw);
+		if (seen.has(absolute)) continue;
+		seen.add(absolute);
+		try {
+			const info = await stat(absolute);
+			if (!info.isFile()) continue;
+			const hash = await readTargetContentHash(absolute);
+			if (hash) entries.push([absolute, hash]);
+		} catch { /* missing or unreadable targets are ignored; the command handles them itself */ }
+	}
+	entries.sort((a, b) => a[0].localeCompare(b[0]));
+	return digestActionArguments(JSON.stringify(entries));
+}
+
 export async function executeGatedCommand(
 	cwd: string,
 	rawCommand: string,
@@ -526,7 +555,8 @@ export async function executeGatedCommand(
 ): Promise<{ exitCode: number | null; output: string }> {
 	let command = rawCommand;
 	const workingDirectory = await realpath(resolve(cwd));
-	const authorization = authorizeAction({ mandateId: options.mandateId, capability: "shell.execute", action: "execute_command", resource: workingDirectory, argumentsDigest: digestActionArguments(rawCommand) });
+	const commandFilesHash = await hashReferencedCommandFiles(rawCommand, workingDirectory);
+	const authorization = authorizeAction({ mandateId: options.mandateId, capability: "shell.execute", action: "execute_command", resource: workingDirectory, argumentsDigest: digestActionArguments(rawCommand), targetContentHash: commandFilesHash });
 	if (!authorization.allowed) throw new Error(`Capability Gateway denied shell command: ${authorization.reason}`);
 	let decision: "authorized" | "approved" | "denied" = "authorized";
 	try {
@@ -553,6 +583,7 @@ export async function executeGatedCommand(
 	updateActionAuthorization(authorization.authorizationId, decision, decision === "approved" ? "Mandate, grant, and user approval accepted" : "Mandate and grant accepted");
 	claimActionAuthorizationExecutable(authorization.authorizationId);
 	if (await realpath(workingDirectory) !== workingDirectory) throw new Error("Working directory changed after authorization");
+	assertTargetHashFresh(authorization.authorizationId, await hashReferencedCommandFiles(command, workingDirectory), "Command-referenced files changed during the approval wait; re-approval required");
 	const capture = createBoundedCommandOutputCapture();
 	const onData = (chunk: Buffer) => capture.write(chunk, options.onData);
 	const result = await localBashOperations.exec(command, workingDirectory, {
