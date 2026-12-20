@@ -597,6 +597,20 @@
 	font-size: 13px;
 	font-weight: 500;
 	color: var(--text);
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.now-check-count {
+	flex: 0 0 auto;
+	padding: 1px 5px;
+	border-radius: 999px;
+	background: var(--bg-muted);
+	color: var(--text-muted);
+	font-size: 10.5px;
+	font-weight: 600;
 }
 
 .now-check-meta {
@@ -893,6 +907,29 @@
 	gap: 6px;
 	padding: 20px 12px;
 	text-align: center;
+}
+
+.now-empty-centered.is-compact {
+	gap: 8px;
+	padding: 14px 12px;
+}
+
+.now-empty-icon {
+	width: 38px;
+	height: 38px;
+	border-radius: 12px;
+	display: grid;
+	place-items: center;
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+
+.now-empty-actions {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-wrap: wrap;
+	justify-content: center;
 }
 
 .now-empty-state {

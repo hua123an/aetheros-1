@@ -118,6 +118,20 @@ export function NowSurface({
 		instanceId && liveSession.instanceId === instanceId ? liveSession : undefined;
 	const isStreaming = Boolean(activeLiveSession?.isStreaming);
 
+	// The proactive engine can emit many cards with the same title (for example
+	// repeated self-repair findings). Group them so the page shows distinct
+	// decisions instead of a wall of near-identical rows.
+	const groupedCards = (() => {
+		const groups = new Map<string, { key: string; title: string; summary: string; cards: typeof openCards }>();
+		for (const card of openCards) {
+			const key = card.title.trim().toLowerCase() || card.id;
+			const existing = groups.get(key);
+			if (existing) existing.cards.push(card);
+			else groups.set(key, { key, title: card.title, summary: card.summary ?? "", cards: [card] });
+		}
+		return [...groups.values()];
+	})();
+
 	useEffect(() => {
 		let current = true;
 		const refreshBriefing = async (refreshState: boolean) => {
@@ -251,7 +265,7 @@ export function NowSurface({
 	const subtitle = isWorking
 		? "Aether 正在处理手头的任务，你可以随时补充说明。"
 		: openCards.length
-			? `有 ${openCards.length} 项建议等你确认。`
+			? `有 ${openCards.length} 项建议等你确认${groupedCards.length < openCards.length ? `，已合并为 ${groupedCards.length} 类` : ""}。`
 			: "直接输入想推进的事，交给 Aether 拆解并执行。";
 
 	const projects = useMemo<ProjectSummary[]>(() => {
@@ -333,6 +347,33 @@ export function NowSurface({
 					? `已通过统一网关执行：${result.message || card.title}`
 					: `执行失败：${result.message || "未返回具体原因"}`,
 			);
+		} catch (error) {
+			setNotice(`操作未完成：${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			setBusyCardId(undefined);
+		}
+	};
+
+	const handleExecuteCards = async (groupKey: string, cards: typeof openCards) => {
+		setBusyCardId(groupKey);
+		let succeeded = 0;
+		try {
+			for (const card of cards) {
+				const result = await executeCard(card);
+				if (result.success) succeeded += 1;
+			}
+			setNotice(succeeded === cards.length ? `已处理 ${succeeded} 项同类建议` : `已处理 ${succeeded}/${cards.length} 项建议`);
+		} catch (error) {
+			setNotice(`操作未完成：${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			setBusyCardId(undefined);
+		}
+	};
+
+	const handleDismissCards = async (groupKey: string, cards: typeof openCards) => {
+		setBusyCardId(groupKey);
+		try {
+			for (const card of cards) await dismissCard(card);
 		} catch (error) {
 			setNotice(`操作未完成：${error instanceof Error ? error.message : String(error)}`);
 		} finally {
@@ -547,29 +588,32 @@ export function NowSurface({
 								</button>
 							</div>
 							<ul className="now-checklist">
-								{openCards.slice(0, 4).map((card) => (
-									<li key={card.id} title={card.summary}>
+								{groupedCards.slice(0, 4).map((group) => (
+									<li key={group.key} title={group.summary}>
 										<button
 											type="button"
 											className="now-check"
-											aria-label={`执行建议：${card.title}`}
+											aria-label={`执行建议：${group.title}`}
 											disabled={Boolean(busyCardId)}
-											onClick={() => void handleExecuteCard(card.id)}
+											onClick={() => void handleExecuteCards(group.key, group.cards)}
 										>
-											{busyCardId === card.id ? <Circle size={12} /> : <Check size={12} />}
+											{busyCardId === group.key ? <Circle size={12} /> : <Check size={12} />}
 										</button>
 										<span className="now-check-label">
-											<span className="now-check-title">{card.title}</span>
-											{card.summary && (
-												<span className="now-check-meta">{card.summary}</span>
+											<span className="now-check-title">
+												{group.title}
+												{group.cards.length > 1 && <span className="now-check-count">×{group.cards.length}</span>}
+											</span>
+											{group.summary && (
+												<span className="now-check-meta">{group.summary}</span>
 											)}
 										</span>
 										<button
 											type="button"
 											className="now-check-dismiss"
-											aria-label={`忽略建议：${card.title}`}
+											aria-label={`忽略建议：${group.title}`}
 											disabled={Boolean(busyCardId)}
-											onClick={() => void handleDismissCard(card.id)}
+											onClick={() => void handleDismissCards(group.key, group.cards)}
 										>
 											<X size={12} />
 										</button>
@@ -662,18 +706,20 @@ export function NowSurface({
 									<p className="now-empty">正在组织回复…</p>
 								)}
 								{!liveRuns.length && !goals.length && !isStreaming && (
-									<div className="now-empty-centered">
+									<div className="now-empty-centered is-compact">
+										<span className="now-empty-icon"><Target size={18} /></span>
 										<p className="now-empty">
 											{loading ? "正在读取…" : "今天还没有进行中的目标。"}
 										</p>
 										{!loading && (
-											<button
-												type="button"
-												className="now-link"
-												onClick={() => onNavigate("goals")}
-											>
-												去添加目标 <ArrowRight size={12} />
-											</button>
+											<div className="now-empty-actions">
+												<button type="button" className="now-link" onClick={() => onNavigate("goals")}>
+													添加目标 <ArrowRight size={12} />
+												</button>
+												<button type="button" className="now-link" onClick={() => onNavigate("chat")}>
+													开始会话 <ArrowRight size={12} />
+												</button>
+											</div>
 										)}
 									</div>
 								)}
