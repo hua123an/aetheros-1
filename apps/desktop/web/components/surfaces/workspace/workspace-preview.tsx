@@ -1950,6 +1950,14 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 	const submitSteer = async (): Promise<void> => {
 		const message = draft.trim();
 		if (!message && attachments.length === 0 && documents.length === 0 && referencedSessions.length === 0) return;
+		// Slash commands are still commands while a turn is running; /btw must spawn
+		// its side agent instead of being injected as a steer message.
+		if (message.startsWith("/") && attachments.length === 0 && documents.length === 0 && referencedSessions.length === 0 && (await handleLocalSlash(message))) {
+			draftStore.clearDraft(selectedInstanceId ?? "__new_draft__");
+			setDraft("");
+			setSlashOpen(false);
+			return;
+		}
 		scrollToBottom();
 		await sendComposer(onSteer ?? onSend);
 		flashSteered();
@@ -1965,6 +1973,12 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 	const submitFollowUp = async (): Promise<void> => {
 		const message = draft.trim();
 		if (!message && attachments.length === 0 && documents.length === 0 && referencedSessions.length === 0) return;
+		if (message.startsWith("/") && attachments.length === 0 && documents.length === 0 && referencedSessions.length === 0 && (await handleLocalSlash(message))) {
+			draftStore.clearDraft(selectedInstanceId ?? "__new_draft__");
+			setDraft("");
+			setSlashOpen(false);
+			return;
+		}
 		await sendComposer(onFollowUp ?? onSend);
 	};
 
