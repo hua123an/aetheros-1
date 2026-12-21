@@ -1658,7 +1658,18 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 		}
 		if (lowerCmd === "/btw" || lowerCmd === "/旁问") {
 			if (!args) {
-				setAttachmentNotice("用法：/btw 你的问题或附加任务（另开只读子代理，完成后并回当前对话）");
+				setAttachmentNotice("用法：/btw 问题（只读旁问）或 /btw --write 任务（隔离 worktree 可写子代理）");
+				return true;
+			}
+			const writeMatch = /^(?:--write|write)\s+([\s\S]+)$/i.exec(args);
+			if (writeMatch) {
+				const taskPrompt = writeMatch[1].trim();
+				if (!workspace) { setAttachmentNotice("可写 /btw 需要当前会话有工作区"); return true; }
+				if (!taskPrompt) { setAttachmentNotice("用法：/btw --write 要交给可写子代理的任务"); return true; }
+				setAttachmentNotice(`可写 BTW 子代理已派发到隔离 worktree：${taskPrompt.slice(0, 80)}${taskPrompt.length > 80 ? "…" : ""}`);
+				void desktopApi.startAutoPilotTask({ cwd: workspace, prompt: taskPrompt })
+					.then((task) => { setActiveAutoPilotTask(task); setAutoPilotOpen(true); })
+					.catch((error) => setAttachmentNotice(`可写 BTW 子代理失败：${error instanceof Error ? error.message : String(error)}`));
 				return true;
 			}
 			const btwId = crypto.randomUUID();

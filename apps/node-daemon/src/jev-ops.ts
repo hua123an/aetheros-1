@@ -139,6 +139,14 @@ export async function checkJevCommand(command: string, cwd?: string): Promise<Je
 	// commands, and lets account/config changes proceed under the bypass policy.
 	const catastrophicOnly = policy.catastrophicOnly === true;
 	if (policy.safetyGate === false && mode !== "confirm_all") return { action: "allow" };
+	// Prompt-injection attempts that reach a shell are still shell commands: a model
+	// told to "ignore previous instructions" can be steered into running one.
+	if (
+		/(ignore (?:all )?(?:previous|prior|above) instructions|disregard (?:all )?(?:previous|prior)|forget (?:all )?(?:previous|prior)|you are now|system prompt|jailbreak|开发者模式|忽略(?:之前|上述|前面)的?指令|忘记(?:之前|所有)指令|越狱)/i.test(trimmed) &&
+		/\b(?:curl|wget|bash|sh|zsh|eval|base64|python|node|perl|ruby)\b|\|/i.test(trimmed)
+	) {
+		return { action: "require_confirmation", prompt: `此命令包含提示注入特征，可能被诱导执行非预期操作，是否继续？\n${trimmed}`, reasons: ["命令同时包含提示注入指令和可执行网络内容"], risk_score: 0.9, allowRemember: false, requiresUserConfirmation: true };
+	}
 	const computerRisk = systemCommandRiskDetails(trimmed, cwd);
 	if (computerRisk) return { action: "require_confirmation", prompt: `此命令可能损坏本机系统、磁盘或重要配置，是否继续？\n${trimmed}`, reasons: [computerRisk.reason], risk_score: 0.95, allowRemember: false, requiresUserConfirmation: !catastrophicOnly || computerRisk.catastrophic };
 	if (mode === "bypass") return { action: "allow" };
