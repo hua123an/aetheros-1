@@ -22,6 +22,10 @@ export const THIRD_PARTY_RUNTIME_DEPENDENCIES = [
 	"@earendil-works/pi-coding-agent",
 	"@earendil-works/pi-agent-core",
 	"@earendil-works/pi-ai",
+	// Local bge-small-zh-v1.5 memory embeddings are a core capability, not an
+	// optional browser extra: without this package semantic recall silently falls
+	// back to lexical matching even though the 23 MB model is cached on disk.
+	"@huggingface/transformers",
 	"typebox",
 	"ws",
 	"shell-quote",
@@ -31,14 +35,14 @@ export const THIRD_PARTY_RUNTIME_DEPENDENCIES = [
 
 /**
  * Capability packages that make up most of the kernel's dependency bytes
- * (onnxruntime + sharp + transformers ≈ 60 MiB, playwright-core ≈ 23 MiB).
+ * (playwright-core ≈ 23 MiB; the local memory model is included above).
  *
  * Both are lazy-loaded at runtime and both degrade honestly when absent: the
  * browser tool reports that browser support is not installed, and memory search
  * falls back to lexical matching. They are staged only when
  * `AETHER_KERNEL_WITH_CAPABILITY_DEPS=1`, so the default kernel stays small.
  */
-export const OPTIONAL_CAPABILITY_DEPENDENCIES = ["playwright-core", "@huggingface/transformers"];
+export const OPTIONAL_CAPABILITY_DEPENDENCIES = ["playwright-core"];
 
 export function kernelRuntimeDependencies(env = process.env) {
 	return env.AETHER_KERNEL_WITH_CAPABILITY_DEPS === "1"
