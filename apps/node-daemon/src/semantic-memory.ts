@@ -10,9 +10,33 @@ import { selectContextMemories, type ContextMemoryRecord } from "./memory-ops.js
 import { systemProxy } from "./network-proxy.js";
 import { assertNodeWritesEnabled, dataDir, databasePath } from "./paths.js";
 
-const MODEL = "Xenova/bge-small-zh-v1.5";
-export const EMBEDDING_MODEL_NAME = "bge-small-zh-v1.5";
+const LEGACY_MODEL = "Xenova/bge-small-zh-v1.5";
+const PREFERRED_MODEL = "Xenova/bge-base-zh-v1.5";
+const MODEL_CACHE_ROOT = process.env.AETHER_MODEL_CACHE ?? join(dataDir, "models");
+
+function modelCacheDir(model: string): string {
+	return join(MODEL_CACHE_ROOT, model.split("/").pop() ?? model);
+}
+
+const MODEL_FILES = [
+	"config.json",
+	"tokenizer.json",
+	"tokenizer_config.json",
+	"special_tokens_map.json",
+	"onnx/model_quantized.onnx",
+];
+
+function cachedModelFiles(model: string): boolean {
+	const dir = modelCacheDir(model);
+	return MODEL_FILES.every((file) => existsSync(join(dir, file)));
+}
+
+const requestedModel = process.env.AETHER_EMBEDDING_MODEL?.trim();
+const MODEL = requestedModel
+	|| (cachedModelFiles(PREFERRED_MODEL) ? PREFERRED_MODEL : cachedModelFiles(LEGACY_MODEL) ? LEGACY_MODEL : PREFERRED_MODEL);
+export const EMBEDDING_MODEL_NAME = MODEL.split("/").pop() ?? MODEL;
 export const INDEX_VERSION = `${MODEL}:chunks-v1`;
+const QUERY_INSTRUCTION = /bge-(?:base|large)-zh/i.test(MODEL) ? "为这个句子生成表示以用于检索相关文章：" : "";
 
 /**
  * Cosine similarity below which an embedding match is not a match.
@@ -22,7 +46,7 @@ export const INDEX_VERSION = `${MODEL}:chunks-v1`;
  * them together would mean tuning one silently retunes the other. Keep them separate and name the
  * unit.
  */
-export const VECTOR_COSINE_MIN_SIMILARITY = 0.42;
+export const VECTOR_COSINE_MIN_SIMILARITY = 0.38;
 
 /** Single source of truth for retrieval thresholds & limits (audit fix: was scattered magic numbers). */
 export const MEMORY_RETRIEVAL_CONFIG = {
@@ -33,13 +57,7 @@ export const MEMORY_RETRIEVAL_CONFIG = {
 	contextMemoryLimit: 8,
 	vectorBackfillBatch: 8,
 } as const;
-const REQUIRED_MODEL_FILES = [
-	"config.json",
-	"tokenizer.json",
-	"tokenizer_config.json",
-	"special_tokens_map.json",
-	"onnx/model_quantized.onnx",
-];
+const REQUIRED_MODEL_FILES = MODEL_FILES;
 
 type TextEncoder = ((text: string, options: { pooling: "cls"; normalize: true }) => Promise<{ data: Float32Array }>) & {
 	dispose?: () => Promise<void> | void;
@@ -117,7 +135,10 @@ async function loadEncoder(allowDownload: boolean): Promise<TextEncoder> {
 			for (const file of REQUIRED_MODEL_FILES) {
 				const destination = join(modelDir, file);
 				if (await access(destination).then(() => true, () => false)) continue;
-				const response = await fetch(`https://huggingface.co/${MODEL}/resolve/main/${file}`, {
+				// HuggingFace is commonly blocked on this network; the mirror speaks the
+				// same resolve API and is configurable for other deployments.
+				const mirror = process.env.AETHER_HF_MIRROR?.replace(/\/$/, "") ?? process.env.HF_ENDPOINT?.replace(/\/$/, "") ?? "https://hf-mirror.com";
+				const response = await fetch(`${mirror}/${MODEL}/resolve/main/${file}`, {
 					dispatcher,
 					signal: AbortSignal.timeout(300_000),
 				});
@@ -196,7 +217,7 @@ export function maxChunkPairSimilarity(chunksA: number[][], chunksB: number[][])
 	return best;
 }
 
-/** Encode text into a normalized 512-dim bge-small-zh-v1.5 vector. Returns null if model not cached and allowDownload=false. */
+/** Encode text into a normalized local embedding vector. Returns null if the active model is not cached and allowDownload=false. */
 export async function embedText(
 	text: string,
 	options: { allowDownload?: boolean; signal?: AbortSignal } = {},
@@ -234,7 +255,7 @@ function parseStoredChunkVectors(raw: string): ChunkVector[] {
 	}
 }
 
-/** Compute & cache bge-small-zh-v1.5 chunk vectors for a single memory entry. */
+/** Compute & cache active-model chunk vectors for a single memory entry. */
 export async function indexMemoryVector(
 	memoryId: string,
 	content: string,
@@ -281,7 +302,7 @@ export async function indexMemoryVector(
 	}
 }
 
-/** Backfill missing bge-small-zh-v1.5 vectors for all active personal & project memories. */
+/** Backfill missing active-model vectors for all active personal & project memories. */
 export async function backfillMemoryVectors(options: {
 	limit?: number;
 	allowDownload?: boolean;
@@ -434,7 +455,7 @@ export async function searchCachedVectors(
 	options.signal?.addEventListener("abort", onParentAbort, { once: true });
 
 	try {
-		const queryVector = await embedText(query, { allowDownload, signal: controller.signal });
+		const queryVector = await embedText(`${QUERY_INSTRUCTION}${query}`, { allowDownload, signal: controller.signal });
 		if (!queryVector) return [];
 
 		const nowIso = new Date().toISOString();
