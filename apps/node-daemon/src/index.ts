@@ -2076,10 +2076,18 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						try {
 							const result = await runPiTurn({
 								cwd, prompt, tools, signal: runSignal,
-								onEvent: (event: { type?: string; toolName?: unknown; args?: unknown; result?: unknown; isError?: unknown; message?: { role?: string; content?: unknown } }) => {
+								onEvent: (event: { type?: string; toolName?: unknown; args?: unknown; result?: unknown; isError?: unknown; message?: { role?: string; content?: unknown }; assistantMessageEvent?: { type?: string; delta?: unknown } }) => {
 									if (event.type === "tool_execution_start" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_start", toolName: event.toolName, detail: truncateDetail(event.args), at: Date.now() });
 									else if (event.type === "tool_execution_end" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_end", toolName: event.toolName, isError: event.isError === true, detail: truncateDetail(event.result), at: Date.now() });
-									else if (event.type === "message_end" && event.message?.role === "assistant") emitBtw({ phase: "step", step: "message", text: truncateDetail(event.message.content, 2400), at: Date.now() });
+									else if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta" && typeof event.assistantMessageEvent.delta === "string") {
+										const delta = event.assistantMessageEvent.delta;
+										if (delta) emitBtw({ phase: "delta", delta: delta.slice(0, 4000), at: Date.now() });
+									}
+									else if (event.type === "message_update" && event.assistantMessageEvent?.type === "thinking_delta" && typeof event.assistantMessageEvent.delta === "string") {
+										const delta = event.assistantMessageEvent.delta;
+										if (delta) emitBtw({ phase: "thinking", delta: delta.slice(0, 2000), at: Date.now() });
+									}
+									else if (event.type === "message_end" && event.message?.role === "assistant") emitBtw({ phase: "step", step: "message_end", text: truncateDetail(event.message.content, 2400), at: Date.now() });
 								},
 							});
 							const summary = result.text.trim();
