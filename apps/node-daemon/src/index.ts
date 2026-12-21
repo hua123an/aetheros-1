@@ -2076,6 +2076,10 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						try {
 							const result = await runPiTurn({
 								cwd, prompt, tools, signal: runSignal,
+								// Side questions are interactive work: charging them to the
+								// managed-execution 30k guardrail killed them mid-answer.
+								executionSource: "swarm_worker",
+								budget: { maxToolCalls: 240, maxDurationMs: 30 * 60_000 },
 								onEvent: (event: { type?: string; toolName?: unknown; args?: unknown; result?: unknown; isError?: unknown; message?: { role?: string; content?: unknown }; assistantMessageEvent?: { type?: string; delta?: unknown } }) => {
 									if (event.type === "tool_execution_start" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_start", toolName: event.toolName, detail: truncateDetail(event.args), at: Date.now() });
 									else if (event.type === "tool_execution_end" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_end", toolName: event.toolName, isError: event.isError === true, detail: truncateDetail(event.result), at: Date.now() });
