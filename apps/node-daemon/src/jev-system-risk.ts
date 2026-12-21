@@ -110,7 +110,9 @@ export function systemCommandRiskDetails(command: string, cwd = process.cwd(), d
 	// Anything we cannot fully evaluate is treated as catastrophic: refusing to
 	// guess is the only honest answer when a disk wipe could hide behind it.
 	if (depth > 5) return { reason: "嵌套命令超过可检查深度，无法确定是否会破坏系统。", catastrophic: true };
-	if (/\b(?:curl|wget)\b[^\n|]*\|\s*(?:\w+\s+)*\b(?:ba)?sh\b/i.test(stripQuotedHereDocuments(command))) return { reason: "此命令会把网络内容直接交给 Shell 执行，可能修改或损坏本机系统。", catastrophic: true };
+	if (/\b(?:curl|wget)\b[^\n|]*\|\s*(?:\w+\s+)*\b(?:ba|z)?sh\b/i.test(stripQuotedHereDocuments(command))) return { reason: "此命令会把网络内容直接交给 Shell 执行，可能修改或损坏本机系统。", catastrophic: true };
+	if (/\b(?:base64|xxd|openssl\s+enc)\b[^\n|]*\|\s*(?:\w+\s+)*\b(?:ba|z)?sh\b/i.test(stripQuotedHereDocuments(command))) return { reason: "命令通过解码把隐藏脚本交给 Shell 执行，可能修改或损坏本机系统。", catastrophic: true };
+	if (/\b(?:eval|source|\.)\s+["']?\$\(\s*(?:curl|wget)\b/i.test(command) || /\b(?:ba|z)?sh\b\s*<\(\s*(?:curl|wget)\b/i.test(command) || /<\s*\(\s*(?:curl|wget)\b/i.test(command)) return { reason: "命令用命令替换/进程替换执行网络内容，可能修改或损坏本机系统。", catastrophic: true };
 	let tokens;
 	try { tokens = parse(stripQuotedHereDocuments(command).replace(/\r?\n/g, " ; "), (key) => `\0env:${key}\0`); }
 	catch { return { reason: "命令语法无法解析，无法确定删除或系统修改的目标。", catastrophic: true }; }

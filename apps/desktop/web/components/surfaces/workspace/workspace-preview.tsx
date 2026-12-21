@@ -2028,6 +2028,20 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 		await sendComposer(onFollowUp ?? onSend);
 	};
 
+	/** Stop the running turn, wait for the daemon to settle, then send this draft as a new turn. */
+	const submitStopAndSend = async (): Promise<void> => {
+		const message = draft.trim();
+		if ((!message && attachments.length === 0 && documents.length === 0) || !selectedInstanceId) return;
+		try {
+			await desktopApi.abortConversation(selectedInstanceId, "stop_then_send");
+			// Abort is asynchronous on the daemon side; give the turn state one beat to settle.
+			await new Promise((resolve) => setTimeout(resolve, 250));
+			await sendComposer(onSend);
+		} catch (error) {
+			setAttachmentNotice(`停止并发送失败：${error instanceof Error ? error.message : String(error)}`);
+		}
+	};
+
 	// App.sendMessage reports failures in its own state and rethrows so the
 	// composer can preserve its draft; these fire-and-forget actions must not
 	// turn that intentional rethrow into a window-level unhandled rejection.
@@ -3594,7 +3608,9 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 									if (isSend) {
 										event.preventDefault();
 										if (isWorking && (draft.trim() || attachments.length > 0 || documents.length > 0 || referencedSessions.length > 0)) {
-											if (event.shiftKey) {
+											if (event.altKey) {
+												void submitStopAndSend().catch(() => undefined);
+											} else if (event.shiftKey) {
 												void submitFollowUp().catch(() => undefined);
 											} else {
 												void submitSteer().catch(() => undefined);
@@ -3863,6 +3879,16 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 											>
 												<Clock3 size={11} />
 												<span>排队</span>
+											</button>
+											<button
+												type="button"
+												className="today-os-agent-action-pill"
+												style={{ cursor: "pointer", color: "var(--danger)", borderColor: "color-mix(in srgb, var(--danger) 35%, transparent)" }}
+												title="停止当前回合，并把这条消息作为新回合发送"
+												onClick={() => void submitStopAndSend()}
+											>
+												<Square size={11} />
+												<span>停止并发送</span>
 											</button>
 										</>
 									) : null}
