@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import WebKit
 
 /// Pet companion window + proactive state, porting `apps/desktop/electron/main.ts`
@@ -23,6 +24,13 @@ final class PetCompanion: NSObject, @unchecked Sendable {
     var lastExternalApp: (appName: String, bundleId: String)?
 
     private let lock = NSLock()
+    private var moveObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
+
+    deinit {
+        if let moveObserver { NotificationCenter.default.removeObserver(moveObserver) }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+    }
 
     // MARK: - Window
 
@@ -30,19 +38,97 @@ final class PetCompanion: NSObject, @unchecked Sendable {
     static let compactSize = NSSize(width: 210, height: 264)
     static let expandedSize = NSSize(width: 468, height: 548)
 
+    // MARK: - Position memory / screen clamping (pure helpers)
+
+    static let originXKey = "AetherPetOriginX"
+    static let originYKey = "AetherPetOriginY"
+    static let edgeMargin: CGFloat = 12
+    static let defaultRightMargin: CGFloat = 20
+    static let defaultBottomMargin: CGFloat = 18
+
+    /// Reads the persisted bottom-left origin. Existence is checked with
+    /// `object(forKey:)` so a stored `0` is still a valid saved value.
+    static func persistedOrigin(in defaults: UserDefaults) -> NSPoint? {
+        guard defaults.object(forKey: originXKey) != nil,
+              defaults.object(forKey: originYKey) != nil else { return nil }
+        return NSPoint(x: CGFloat(defaults.double(forKey: originXKey)),
+                       y: CGFloat(defaults.double(forKey: originYKey)))
+    }
+
+    static func persistOrigin(_ origin: NSPoint, in defaults: UserDefaults) {
+        defaults.set(Double(origin.x), forKey: originXKey)
+        defaults.set(Double(origin.y), forKey: originYKey)
+    }
+
+    /// Default bottom-right slot on the main screen (Electron's 20 / 18 margins).
+    static func defaultOrigin(size: NSSize, screens: [NSRect],
+                              rightMargin: CGFloat = defaultRightMargin,
+                              bottomMargin: CGFloat = defaultBottomMargin) -> NSPoint {
+        guard let main = screens.first else { return .zero }
+        return NSPoint(x: main.maxX - size.width - rightMargin, y: main.minY + bottomMargin)
+    }
+
+    /// Clamps `origin` so the whole pet frame stays within `screen` inset by `margin`.
+    static func clampOrigin(_ origin: NSPoint, size: NSSize, in screen: NSRect, margin: CGFloat = edgeMargin) -> NSPoint {
+        let minX = screen.minX + margin
+        let maxX = screen.maxX - size.width - margin
+        let minY = screen.minY + margin
+        let maxY = screen.maxY - size.height - margin
+        return NSPoint(x: max(minX, min(maxX, origin.x)),
+                       y: max(minY, min(maxY, origin.y)))
+    }
+
+    /// Picks the screen for a pet frame: the screen with the largest intersection,
+    /// otherwise the closest screen (so an unplugged display never strands the pet).
+    static func targetScreen(for frame: NSRect, screens: [NSRect]) -> NSRect? {
+        guard !screens.isEmpty else { return nil }
+        var bestIntersection: (rect: NSRect, area: CGFloat)?
+        for screen in screens {
+            let inter = screen.intersection(frame)
+            guard !inter.isNull, !inter.isEmpty else { continue }
+            let area = inter.width * inter.height
+            if bestIntersection == nil || area > bestIntersection!.area {
+                bestIntersection = (screen, area)
+            }
+        }
+        if let bestIntersection { return bestIntersection.rect }
+        var nearest: (rect: NSRect, dist: CGFloat)?
+        for screen in screens {
+            let dx = max(screen.minX - frame.maxX, max(frame.minX - screen.maxX, 0))
+            let dy = max(screen.minY - frame.maxY, max(frame.minY - screen.maxY, 0))
+            let dist = dx * dx + dy * dy
+            if nearest == nil || dist < nearest!.dist {
+                nearest = (screen, dist)
+            }
+        }
+        return nearest?.rect
+    }
+
+    /// Clamps `origin` into an available screen. `screens` are usable (`visibleFrame`) rects.
+    /// When no screens are supplied, the input origin is returned unchanged.
+    static func clampedOrigin(_ origin: NSPoint, size: NSSize, screens: [NSRect]) -> NSPoint {
+        let frame = NSRect(origin: origin, size: size)
+        guard let screen = targetScreen(for: frame, screens: screens) else { return origin }
+        return clampOrigin(origin, size: size, in: screen)
+    }
+
+    static func currentVisibleFrames() -> [NSRect] {
+        NSScreen.screens.map(\.visibleFrame)
+    }
+
     func createPetWindow() {
         DispatchQueue.main.async { [weak self] in self?._createPetWindowOnMain() }
     }
 
     private func _createPetWindowOnMain() {
-        if let w = petWindow, w.isVisible || true { /* existing */ }
         guard petWindow == nil else { petWindow?.orderFrontRegardless(); return }
 
         let controller = ShellController(query: "?window=pet", transparent: true)
         petController = controller
 
+        let size = expanded ? Self.expandedSize : Self.compactSize
         let panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: Self.compactSize),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered, defer: false
         )
@@ -57,63 +143,137 @@ final class PetCompanion: NSObject, @unchecked Sendable {
         panel.ignoresMouseEvents = true
         panel.contentView = controller.webView
 
-        // Bottom-right anchor with Electron's 20/18 margins.
-        if let screen = NSScreen.main {
-            let f = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: f.maxX - Self.compactSize.width - 20, y: f.minY + 18))
+        // Restore the remembered origin if present, otherwise bottom-right with 20/18 margins.
+        let screens = Self.currentVisibleFrames()
+        let origin: NSPoint
+        if let saved = Self.persistedOrigin(in: UserDefaults.standard) {
+            origin = Self.clampedOrigin(saved, size: size, screens: screens)
+        } else {
+            let mainFrame = NSScreen.main?.visibleFrame ?? screens.first
+            origin = Self.defaultOrigin(size: size, screens: mainFrame.map { [$0] } ?? [])
         }
+        panel.setFrame(NSRect(origin: origin, size: size), display: false)
         petWindow = panel
         panel.orderFrontRegardless()
 
+        installWindowObservers(for: panel)
+        self.persistOrigin(origin)
+
         BridgeRouter.shared.attachPet(webView: controller.webView)
         controller.load()   // `ShellController.load()` not `MainActor`; called on main here
+
+        ShellStatus.shared.setPet(visible: true, expanded: expanded)
     }
 
     func show() {
         captureLastExternal()
         DispatchQueue.main.async { [weak self] in
-            self?._createPetWindowOnMain()
-            self?.petWindow?.orderFrontRegardless()
-            self?.emitState()
+            guard let self else { return }
+            self._createPetWindowOnMain()
+            self.petWindow?.orderFrontRegardless()
+            self.emitState()
+            ShellStatus.shared.setPet(visible: true, expanded: self.expanded)
         }
     }
 
     func hide() {
         DispatchQueue.main.async { [weak self] in
-            self?.petWindow?.orderOut(nil)
-            self?.emitState()
+            guard let self else { return }
+            self.petWindow?.orderOut(nil)
+            self.emitState()
+            ShellStatus.shared.setPet(visible: false, expanded: self.expanded)
         }
     }
 
     func toggle() { if isVisible { hide() } else { show() } }
     var isVisible: Bool { petWindow?.isVisible ?? false }
 
-    func shutdown() { DispatchQueue.main.async { [weak self] in self?.petWindow?.close(); self?.petWindow = nil } }
+    func shutdown() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.removeWindowObservers()
+            self.petWindow?.close()
+            self.petWindow = nil
+            ShellStatus.shared.setPet(visible: false, expanded: self.expanded)
+        }
+    }
+
+    // MARK: - Window observers (move persistence + screen changes)
+
+    private func installWindowObservers(for window: NSWindow) {
+        removeWindowObservers()
+        moveObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didMoveNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, let window = self.petWindow else { return }
+                self.persistOrigin(window.frame.origin)
+            }
+        }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async { self?.reclampToAvailableScreens() }
+        }
+    }
+
+    private func removeWindowObservers() {
+        if let moveObserver { NotificationCenter.default.removeObserver(moveObserver) }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        moveObserver = nil
+        screenObserver = nil
+    }
+
+    private func persistOrigin(_ origin: NSPoint) {
+        Self.persistOrigin(origin, in: UserDefaults.standard)
+    }
+
+    /// Keeps the pet on an available display after a monitor is unplugged or rearranged.
+    private func reclampToAvailableScreens() {
+        guard let w = petWindow else { return }
+        let next = Self.clampedOrigin(w.frame.origin, size: w.frame.size, screens: Self.currentVisibleFrames())
+        if next != w.frame.origin {
+            w.setFrameOrigin(next)
+            persistOrigin(next)
+        }
+    }
 
     // MARK: - Geometry / expansion
 
+    /// Runs `syncGeometry(animated:)` on the main thread.
     func setExpanded(_ newExpanded: Bool, preserveAmbient: Bool = false) -> Bool {
         expanded = newExpanded
         if !preserveAmbient { /* would re-capture ambient */ }
-        syncGeometry()
+        syncGeometry(animated: true)
         emitState(extra: ["expanded": .bool(expanded)])
+        ShellStatus.shared.setPet(visible: isVisible, expanded: expanded)
         return expanded
     }
 
-    func syncGeometry() {
+    func syncGeometry(animated: Bool = true) {
         DispatchQueue.main.async { [weak self] in
             guard let self, let w = self.petWindow else { return }
             let size = self.expanded ? Self.expandedSize : Self.compactSize
             // Keep the bottom-right anchor pinned so the pet never shifts when resizing.
             let anchorRight = w.frame.maxX
             let anchorBottom = w.frame.minY
-            var next = NSRect(x: anchorRight - size.width, y: anchorBottom, width: size.width, height: size.height)
-            if let screen = w.screen ?? NSScreen.main {
-                let wa = screen.visibleFrame
-                next.origin.x = max(wa.minX + 12, min(wa.maxX - size.width - 12, next.origin.x))
-                next.origin.y = max(wa.minY + 12, min(wa.maxY - size.height - 12, next.origin.y))
+            let desired = NSPoint(x: anchorRight - size.width, y: anchorBottom)
+            let origin = Self.clampedOrigin(desired, size: size, screens: Self.currentVisibleFrames())
+            let next = NSRect(origin: origin, size: size)
+
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if animated && !reduceMotion {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.22
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+                    ctx.allowsImplicitAnimation = true
+                    w.animator().setFrame(next, display: true)
+                }
+            } else {
+                w.setFrame(next, display: true)
             }
-            w.setFrame(next, display: true, animate: false)
+            // Persist the settled target origin immediately (didMove will also fire).
+            self.persistOrigin(origin)
             if self.expanded { w.makeKeyAndOrderFront(nil) } else { w.orderFrontRegardless() }
         }
     }
@@ -122,7 +282,9 @@ final class PetCompanion: NSObject, @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in
             guard let w = self?.petWindow else { return }
             let p = w.frame.origin
-            w.setFrameOrigin(NSPoint(x: p.x + CGFloat(dx), y: p.y + CGFloat(dy)))
+            let next = NSPoint(x: p.x + CGFloat(dx), y: p.y + CGFloat(dy))
+            w.setFrameOrigin(next)
+            self?.persistOrigin(next)
         }
     }
 
@@ -130,28 +292,101 @@ final class PetCompanion: NSObject, @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in self?.petWindow?.ignoresMouseEvents = ignore }
     }
 
+    // MARK: - Context menu
+
+    enum PetMenuCommand: String {
+        case toggleExpanded
+        case scan
+        case toggleProactive
+        case toggleVisualPerception
+        case openMainWindow
+        case hide
+    }
+
+    /// Pure description of one context-menu row (separator when `command == nil`).
+    struct PetMenuItemSpec: Equatable {
+        let command: PetMenuCommand?
+        let title: String
+        let symbolName: String?
+        let isToggleOn: Bool?
+
+        var isSeparator: Bool { command == nil }
+
+        static func separator() -> PetMenuItemSpec {
+            PetMenuItemSpec(command: nil, title: "", symbolName: nil, isToggleOn: nil)
+        }
+    }
+
+    static func contextMenuSpec(expanded: Bool, proactiveEnabled: Bool, visualPerceptionEnabled: Bool) -> [PetMenuItemSpec] {
+        [
+            PetMenuItemSpec(
+                command: .toggleExpanded,
+                title: expanded ? "收起桌面伴侣" : "展开桌面伴侣",
+                symbolName: expanded ? "arrow.down.right.and.arrow.up.left" : "bubble.left.and.bubble.right",
+                isToggleOn: nil
+            ),
+            PetMenuItemSpec(command: .scan, title: "立即主动洞察当前桌面", symbolName: "sparkles", isToggleOn: nil),
+            .separator(),
+            PetMenuItemSpec(command: .toggleProactive, title: "主动式 AI 感知", symbolName: "bell.badge", isToggleOn: proactiveEnabled),
+            PetMenuItemSpec(command: .toggleVisualPerception, title: "屏幕视觉感知", symbolName: "eye", isToggleOn: visualPerceptionEnabled),
+            .separator(),
+            PetMenuItemSpec(command: .openMainWindow, title: "打开 AetherOS 主窗口", symbolName: "macwindow", isToggleOn: nil),
+            PetMenuItemSpec(command: .hide, title: "隐藏桌宠", symbolName: "eye.slash", isToggleOn: nil),
+        ]
+    }
+
+    static func selector(for command: PetMenuCommand) -> Selector {
+        switch command {
+        case .toggleExpanded: return #selector(menuToggleExpanded)
+        case .scan: return #selector(menuScan)
+        case .toggleProactive: return #selector(menuToggleProactive)
+        case .toggleVisualPerception: return #selector(menuToggleVisualPerception)
+        case .openMainWindow: return #selector(menuOpenMainWindow)
+        case .hide: return #selector(menuHide)
+        }
+    }
+
+    /// Builds the real NSMenu without needing a pet window, so it is unit-testable.
+    static func buildContextMenu(expanded: Bool, proactiveEnabled: Bool, visualPerceptionEnabled: Bool, target: AnyObject?) -> NSMenu {
+        let menu = NSMenu()
+        for spec in contextMenuSpec(expanded: expanded, proactiveEnabled: proactiveEnabled, visualPerceptionEnabled: visualPerceptionEnabled) {
+            if spec.isSeparator {
+                menu.addItem(.separator())
+                continue
+            }
+            let item = NSMenuItem(title: spec.title,
+                                  action: spec.command.map { Self.selector(for: $0) },
+                                  keyEquivalent: "")
+            item.target = target
+            if let symbol = spec.symbolName {
+                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: spec.title)
+            }
+            if let on = spec.isToggleOn {
+                item.state = on ? .on : .off
+            }
+            menu.addItem(item)
+        }
+        return menu
+    }
+
     func showContextMenu() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let w = self.petWindow else { return }
-            let menu = NSMenu()
-            let toggleItem = NSMenuItem(title: self.expanded ? "收起桌面伴侣" : "唤醒桌面伴侣对话", action: #selector(menuToggleExpanded), keyEquivalent: "")
-            toggleItem.target = self; menu.addItem(toggleItem)
-            let scanItem = NSMenuItem(title: "⚡ 立即主动洞察当前桌面", action: #selector(menuScan), keyEquivalent: "")
-            scanItem.target = self; menu.addItem(scanItem)
-            menu.addItem(.separator())
-            let proactiveItem = NSMenuItem(title: "主动式 AI 感知", action: #selector(menuToggleProactive), keyEquivalent: "")
-            proactiveItem.target = self; proactiveItem.state = self.proactiveEnabled ? .on : .off; menu.addItem(proactiveItem)
-            let hideItem = NSMenuItem(title: "隐藏桌宠", action: #selector(menuHide), keyEquivalent: "")
-            hideItem.target = self; menu.addItem(hideItem)
-            let pt = NSEvent.mouseLocation
+            let menu = Self.buildContextMenu(
+                expanded: self.expanded,
+                proactiveEnabled: self.proactiveEnabled,
+                visualPerceptionEnabled: self.visualPerceptionEnabled,
+                target: self
+            )
             menu.popUp(positioning: nil, at: NSPoint(x: w.frame.minX + 10, y: w.frame.minY + 10), in: nil)
-            _ = pt
         }
     }
 
     @objc func menuToggleExpanded() { _ = setExpanded(!expanded) }
     @objc func menuScan() { Task { _ = await triggerProactiveNow() } }
     @objc func menuToggleProactive() { _ = setProactiveEnabled(!proactiveEnabled) }
+    @objc func menuToggleVisualPerception() { _ = setVisualPerceptionEnabled(!visualPerceptionEnabled) }
+    @objc func menuOpenMainWindow() { DispatchQueue.main.async { AppDelegate.shared?.showMainWindow() } }
     @objc func menuHide() { hide() }
 
     // MARK: - Proactive state
