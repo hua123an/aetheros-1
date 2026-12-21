@@ -922,6 +922,10 @@ export function App() {
 				void refresh();
 				return;
 			}
+			if (eventType === "subagent_event") {
+				window.dispatchEvent(new CustomEvent("aether:subagent-event", { detail: (payload.event as Record<string, unknown>).task }));
+				return;
+			}
 			if (eventType === "btw_event") {
 				window.dispatchEvent(new CustomEvent("aether:btw-event", { detail: payload.event }));
 				return;

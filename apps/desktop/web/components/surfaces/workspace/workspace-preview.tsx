@@ -783,6 +783,19 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 	type BtwRun = { id: string; task: string; status: "running" | "done" | "failed"; steps: BtwStep[]; streamText?: string; summary?: string; startedAt: number; expanded: boolean };
 	const [btwRuns, setBtwRuns] = useState<BtwRun[]>([]);
 	const [btwNow, setBtwNow] = useState(() => Date.now());
+	type SubagentNode = { id: string; parentId: string | null; kind: "task" | "tool" | "message" | "step"; title: string; detail?: string; status: "running" | "done" | "failed"; isError?: boolean; at: number };
+	type SubagentTask = { id: string; parentId: string | null; kind: "readonly" | "write" | "swarm"; title: string; status: "running" | "done" | "failed"; startedAt: number; finishedAt?: number; summary?: string; nodes: SubagentNode[] };
+	const [subagentTasks, setSubagentTasks] = useState<SubagentTask[]>([]);
+	useEffect(() => {
+		const handler = (raw: Event) => {
+			const task = (raw as CustomEvent).detail as SubagentTask | undefined;
+			if (!task || typeof task.id !== "string") return;
+			setSubagentTasks((current) => [task, ...current.filter((item) => item.id !== task.id)].slice(0, 20));
+		};
+		window.addEventListener("aether:subagent-event", handler as EventListener);
+		void desktopApi.listSubagents?.().then((res) => { if (Array.isArray(res?.tasks)) setSubagentTasks(res.tasks); }).catch(() => undefined);
+		return () => window.removeEventListener("aether:subagent-event", handler as EventListener);
+	}, []);
 	useEffect(() => {
 		if (!btwRuns.some((run) => run.status === "running")) return;
 		const timer = setInterval(() => setBtwNow(Date.now()), 1_000);
@@ -1667,7 +1680,8 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 				if (!workspace) { setAttachmentNotice("可写 /btw 需要当前会话有工作区"); return true; }
 				if (!taskPrompt) { setAttachmentNotice("用法：/btw --write 要交给可写子代理的任务"); return true; }
 				setAttachmentNotice(`可写 BTW 子代理已派发到隔离 worktree：${taskPrompt.slice(0, 80)}${taskPrompt.length > 80 ? "…" : ""}`);
-				void desktopApi.startAutoPilotTask({ cwd: workspace, prompt: taskPrompt })
+				const subagentId = crypto.randomUUID();
+				void desktopApi.startAutoPilotTask({ cwd: workspace, prompt: taskPrompt, subagentId })
 					.then((task) => { setActiveAutoPilotTask(task); setAutoPilotOpen(true); })
 					.catch((error) => setAttachmentNotice(`可写 BTW 子代理失败：${error instanceof Error ? error.message : String(error)}`));
 				return true;
@@ -3344,6 +3358,32 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 									🔄 换个方向
 								</button>
 							</div>
+						</div>
+					)}
+					{subagentTasks.length > 0 && (
+						<div className="subagent-tree-panel" role="status" aria-label="子代理任务树">
+							<div className="subagent-tree-head">
+								<span>子代理任务</span>
+								<span className="subagent-tree-count">{subagentTasks.filter((task) => task.status === "running").length} 运行中 / {subagentTasks.length} 总计</span>
+							</div>
+							{subagentTasks.map((task) => (
+								<div className={`subagent-task is-${task.status}`} key={task.id}>
+									<div className="subagent-task-head">
+										<span className="subagent-task-dot" />
+										<span className="subagent-task-kind">{task.kind === "write" ? "可写" : task.kind === "swarm" ? "泳道" : "只读"}</span>
+										<span className="subagent-task-title" title={task.title}>{task.title}</span>
+										<span className="subagent-task-status">{task.status === "running" ? "运行中" : task.status === "done" ? "已完成" : "失败"}</span>
+									</div>
+									<ul className="subagent-task-nodes">
+										{task.nodes.filter((node) => node.kind !== "task").slice(-12).map((node) => (
+											<li key={node.id} className={`is-${node.kind}${node.isError ? " is-error" : ""}`}>
+												<span className="subagent-node-title">{node.title}</span>
+												{node.detail && <details><summary>详情</summary><pre>{node.detail}</pre></details>}
+											</li>
+										))}
+									</ul>
+								</div>
+							))}
 						</div>
 					)}
 					{btwRuns.length > 0 && (

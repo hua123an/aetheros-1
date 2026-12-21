@@ -65,6 +65,7 @@ import { runEvolutionScan, runEvolutionRegressionScan } from "./evolution-ops.js
 import { executeEvolutionProposal } from "./evolution-execution.js";
 import { checkJevCommand, checkJevFilePath, evaluateJevTask, processJevOutput } from "./jev-ops.js";
 import { getJevDreamerStatus, startJevDreamScheduler, triggerJevDreaming } from "./jev-dreamer.js";
+import { addSubagentNode, createSubagent, getSubagentTree, setSubagentPublisher, updateSubagent } from "./subagent-registry.js";
 import { clearJevRuntimeBlocks, getJevRuntimeTelemetry, recordJevAuditEvent } from "./jev-runtime.js";
 import { finishGatewayAction, getSafetyStatus, initializePersistedGlobalKillSwitch, initializePersistedTokenBudget, reserveGatewayAction, setPersistedGlobalKillSwitch } from "./safety-ops.js";
 import { executeReadOnlyGatewayAction } from "./gateway-read-ops.js";
@@ -1526,6 +1527,9 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 							event,
 						})) });
 						break;
+					case "list_subagents":
+						respond(socket, id, { tasks: getSubagentTree() });
+						break;
 					case "predict_next_message":
 						respond(socket, id, await predictNextMessage(op));
 						break;
@@ -2057,6 +2061,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const cwd = resolve(typeof op.cwd === "string" && op.cwd.trim() ? op.cwd : defaultWorkspacePath());
 						const parentSessionId = typeof op.sessionId === "string" && op.sessionId.trim() ? op.sessionId.trim() : undefined;
 						const btwId = typeof op.requestId === "string" && op.requestId.trim() ? op.requestId.trim() : randomUUID();
+						const parentTaskId = typeof op.parentRequestId === "string" && op.parentRequestId.trim() ? op.parentRequestId.trim() : null;
 						if (!goal || Buffer.byteLength(goal) > 32_000) throw new Error("goal must be non-empty and at most 32000 bytes");
 						const timeout = typeof op.timeout_secs === "number" && Number.isFinite(op.timeout_secs) ? Math.max(0, Math.min(3600, Math.trunc(op.timeout_secs))) : 0;
 						const tools = await createFilesystemCapabilityTools(cwd);
@@ -2070,6 +2075,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						};
 						const controller = new AbortController();
 						activeSubagents.set(btwId, controller);
+						createSubagent({ id: btwId, parentId: parentTaskId, kind: "readonly", title: goal, ...(parentSessionId ? { sessionId: parentSessionId } : {}) });
 						const timeoutSignal = timeout > 0 ? AbortSignal.timeout(timeout * 1000) : undefined;
 						const runSignal = timeoutSignal ? AbortSignal.any([controller.signal, timeoutSignal]) : controller.signal;
 						emitBtw({ phase: "started", at: Date.now(), cwd });
@@ -2081,8 +2087,8 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								executionSource: "swarm_worker",
 								budget: { maxToolCalls: 240, maxDurationMs: 30 * 60_000 },
 								onEvent: (event: { type?: string; toolName?: unknown; args?: unknown; result?: unknown; isError?: unknown; message?: { role?: string; content?: unknown }; assistantMessageEvent?: { type?: string; delta?: unknown } }) => {
-									if (event.type === "tool_execution_start" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_start", toolName: event.toolName, detail: truncateDetail(event.args), at: Date.now() });
-									else if (event.type === "tool_execution_end" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_end", toolName: event.toolName, isError: event.isError === true, detail: truncateDetail(event.result), at: Date.now() });
+									if (event.type === "tool_execution_start" && typeof event.toolName === "string") { const detail = truncateDetail(event.args); emitBtw({ phase: "step", step: "tool_start", toolName: event.toolName, detail, at: Date.now() }); addSubagentNode(btwId, { kind: "tool", title: `调用 ${event.toolName}`, detail, status: "running" }); }
+									else if (event.type === "tool_execution_end" && typeof event.toolName === "string") { const detail = truncateDetail(event.result); emitBtw({ phase: "step", step: "tool_end", toolName: event.toolName, isError: event.isError === true, detail, at: Date.now() }); addSubagentNode(btwId, { kind: "tool", title: `${event.toolName} ${event.isError === true ? "失败" : "完成"}`, detail, status: event.isError === true ? "failed" : "done", isError: event.isError === true }); }
 									else if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta" && typeof event.assistantMessageEvent.delta === "string") {
 										const delta = event.assistantMessageEvent.delta;
 										if (delta) emitBtw({ phase: "delta", delta: delta.slice(0, 4000), at: Date.now() });
@@ -2091,15 +2097,17 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 										const delta = event.assistantMessageEvent.delta;
 										if (delta) emitBtw({ phase: "thinking", delta: delta.slice(0, 2000), at: Date.now() });
 									}
-									else if (event.type === "message_end" && event.message?.role === "assistant") emitBtw({ phase: "step", step: "message_end", text: truncateDetail(event.message.content, 2400), at: Date.now() });
+									else if (event.type === "message_end" && event.message?.role === "assistant") { const text = truncateDetail(event.message.content, 2400); emitBtw({ phase: "step", step: "message_end", text, at: Date.now() }); addSubagentNode(btwId, { kind: "message", title: "子代理输出", detail: text, status: "done" }); }
 								},
 							});
 							const summary = result.text.trim();
 							emitBtw({ phase: "done", at: Date.now(), text: summary });
+							updateSubagent(btwId, { status: "done", summary, finishedAt: Date.now() });
 							respond(socket, id, { success: true, role, goal, summary });
 						} catch (error) {
 							const reason = controller.signal.aborted ? "用户已取消 BTW 子代理" : error instanceof Error ? error.message : String(error);
 							emitBtw({ phase: "failed", at: Date.now(), error: reason });
+							updateSubagent(btwId, { status: "failed", summary: reason, finishedAt: Date.now() });
 							throw error;
 						} finally {
 							activeSubagents.delete(btwId);
@@ -2702,9 +2710,14 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					case "harness_official_run":
 						respond(socket, id, await runOfficialHarnessBenchmark(op));
 						break;
-					case "start_autopilot_task":
-						respond(socket, id, await startAutoPilot(op));
+					case "start_autopilot_task": {
+						const task = await startAutoPilot(op);
+						const subagentId = typeof op.subagentId === "string" && op.subagentId.trim() ? op.subagentId.trim() : task.taskId;
+						createSubagent({ id: subagentId, parentId: typeof op.parentRequestId === "string" ? op.parentRequestId : null, kind: "write", title: task.prompt });
+						updateSubagent(subagentId, { status: task.status === "failed" ? "failed" : "running" });
+						respond(socket, id, task);
 						break;
+					}
 					case "get_autopilot_status":
 						respond(socket, id, await getAutoPilotStatus(op.taskId));
 						break;
@@ -3249,7 +3262,12 @@ async function main(): Promise<void> {
 	// Do not let event producers create fresh work until all persisted runtime state is reconciled.
 	subscribeRuntimeEvent("*", (event) => { evaluateRuntimeTriggerEvent(event); });
 	subscribeRuntimeEvent("runtime.trigger.fired", executeRuntimeTriggerAction);
-	setAutoPilotTaskPublisher((task) => emitSessionEvent("*", { type: "autopilot_task_updated", task }, true));
+	setAutoPilotTaskPublisher((task) => {
+		const status = task.status === "ready_for_review" || task.status === "merged" ? "done" : task.status === "failed" || task.status === "discarded" ? "failed" : "running";
+		updateSubagent(task.taskId, { status, ...(status !== "running" ? { finishedAt: Date.now() } : {}) });
+		emitSessionEvent("*", { type: "autopilot_task_updated", task }, true);
+	});
+	setSubagentPublisher((task) => emitGlobalEvent({ type: "subagent_event", task }));
 	startRuntimeEventDispatcher((event) => emitSessionEvent("*", event));
 	subscribeRuntimeSignal("world.observation.changed", (signal) => {
 		if (!["system-memory-sensor", "system-battery-sensor", "system-disk-sensor"].includes(signal.source)) return;

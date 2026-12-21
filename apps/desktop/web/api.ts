@@ -857,7 +857,7 @@ const res = isMacOS
 		call<{ ok: boolean; status?: GitStatusResult; error?: string }>("git_resolve_conflict", opts),
 	applyDiffHunks: (opts: { cwd?: string; filename: string; hunks: any[] }) =>
 		call<{ success: boolean; appliedCount?: number; error?: string }>("apply_diff_hunks", opts),
-	spawnSubagent: (opts: { goal: string; role?: string; cwd?: string; timeout_secs?: number; sessionId?: string; requestId?: string }) =>
+	spawnSubagent: (opts: { goal: string; role?: string; cwd?: string; timeout_secs?: number; sessionId?: string; requestId?: string; parentRequestId?: string }) =>
 		call<{ success: boolean; role?: string; goal?: string; summary?: string; error?: string }>("spawn_subagent", opts),
 	cancelSubagent: (requestId: string) => call<{ cancelled: boolean }>("cancel_subagent", { requestId }),
 
@@ -960,8 +960,9 @@ const res = isMacOS
 	},
 
 	// ── Auto-Pilot Autonomous Delivery & Self-Healing Loop ──────────────────────────
-	startAutoPilotTask: (opts: { cwd?: string; prompt: string; testCommand?: string; maxIterations?: number }) =>
+	startAutoPilotTask: (opts: { cwd?: string; prompt: string; testCommand?: string; maxIterations?: number; subagentId?: string; parentRequestId?: string }) =>
 		call<AutoPilotTask>("start_autopilot_task", opts),
+	listSubagents: () => call<{ tasks: Array<{ id: string; parentId: string | null; kind: "readonly" | "write" | "swarm"; title: string; status: "running" | "done" | "failed"; startedAt: number; finishedAt?: number; summary?: string; nodes: Array<{ id: string; parentId: string | null; kind: "task" | "tool" | "message" | "step"; title: string; detail?: string; status: "running" | "done" | "failed"; isError?: boolean; at: number }> }> }>("list_subagents"),
 	getAutoPilotStatus: (opts: { taskId: string }) =>
 		call<{ task: AutoPilotTask | null }>("get_autopilot_status", opts),
 	mergeAutoPilotTask: (opts: { taskId: string }) =>
