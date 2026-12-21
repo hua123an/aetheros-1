@@ -75,6 +75,7 @@ final class BridgeRouter: @unchecked Sendable {
     }
 
     func publishDaemonStatus(_ status: String) {
+        ShellStatus.shared.setDaemonConnected(status == "connected")
         push(channel: "aether:daemon-status", payload: .string(status))
     }
 
@@ -378,16 +379,21 @@ final class BridgeRouter: @unchecked Sendable {
             await MainActor.run { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
             return .bool(true)
 
-        // ---- Island / HUD (Electron parity: island returns false; HUD toggles main window) ----
-        case "show_island_window", "hide_island_window", "toggle_island_window", "set_island_expanded":
-            return .bool(false)
+        // ---- Island / HUD ----
+        case "show_island_window":
+            IslandController.shared.show()
+            return .bool(true)
+        case "hide_island_window":
+            IslandController.shared.hide()
+            return .bool(true)
+        case "toggle_island_window":
+            IslandController.shared.toggle()
+            return .bool(true)
+        case "set_island_expanded":
+            IslandController.shared.setExpanded(input["expanded"]?.boolValue == true)
+            return .bool(true)
         case "toggle_hud_window":
-            return await MainActor.run { () -> JSONValue in
-                let window = NSApp.keyWindow ?? NSApp.windows.first
-                guard let window else { return .bool(false) }
-                if window.isVisible { window.orderOut(nil) } else { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
-                return .bool(true)
-            }
+            return await MainActor.run { .bool(AppDelegate.shared?.toggleMainWindowVisibility() ?? false) }
 
         // ---- Superagent ----
         case "superagent_promote_evaluation": return try await appOp("superagent_promote_evaluation", input: input)

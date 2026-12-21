@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import WebKit
 
@@ -7,6 +8,7 @@ import WebKit
 @main
 struct SwiftShellApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var status = ShellStatus.shared
 
     init() {
         Notifications.shared.requestAuthorization()
@@ -14,10 +16,33 @@ struct SwiftShellApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            Button("显示主窗口") { AppDelegate.shared?.showMainWindow() }
-            Button(PetCompanion.shared.isVisible ? "隐藏桌宠" : "显示桌宠") { PetCompanion.shared.toggle() }
+            Text(status.daemonConnected ? "内核已连接" : "内核未连接")
+                .foregroundStyle(.secondary)
             Divider()
-            Button("退出 AetherOS") { NSApp.terminate(nil) }
+            Button("显示主窗口") { AppDelegate.shared?.showMainWindow() }
+            Toggle("显示桌宠", isOn: Binding(
+                get: { status.petVisible },
+                set: { _ in ShellActions.togglePet() }
+            ))
+            Toggle("灵动岛", isOn: Binding(
+                get: { status.islandVisible },
+                set: { _ in ShellActions.toggleIsland() }
+            ))
+            Divider()
+            Picker("主题", selection: Binding(
+                get: { status.themeMode },
+                set: { ShellActions.setThemeMode($0) }
+            )) {
+                Text("跟随系统").tag("system")
+                Text("浅色").tag("light")
+                Text("深色").tag("dark")
+            }
+            Divider()
+            Button("设置…") { ShellActions.openSettings() }
+            Button("打开日志") { ShellActions.openLogsFolder() }
+            Button("关于 AetherOS") { ShellActions.showAboutPanel() }
+            Divider()
+            Button("退出 AetherOS") { ShellActions.quit() }
         } label: {
             if let tray = Self.trayImage {
                 Image(nsImage: tray)
@@ -33,13 +58,41 @@ struct SwiftShellApp: App {
 /// AppKit window is deterministic and `applicationShouldHandleReopen` restores it.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var shared: AppDelegate?
+    static let mainWindowAutosaveName = "AetherOS.MainWindow"
+
     private var mainWindow: NSWindow?
     private var mainController: ShellController?
+    private var statusCancellables: Set<AnyCancellable> = []
 
     override init() { super.init(); Self.shared = self }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = ShellMenu.build()
+        ShellMenu.refreshStates(in: NSApp.mainMenu)
+        observeShellStatus()
         showMainWindow()
+        ShellActions.refreshThemeModeFromSettings()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationBecameActive),
+            name: NSApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    /// The web settings page can change the theme while the native menu is
+    /// closed; re-read the persisted mode so the checkmark follows it.
+    @objc private func applicationBecameActive() {
+        ShellActions.refreshThemeModeFromSettings()
+    }
+
+    /// Keep main-menu checkmarks and 显示/隐藏 verbs in step with ShellStatus.
+    private func observeShellStatus() {
+        let status = ShellStatus.shared
+        let refresh: () -> Void = { ShellMenu.refreshStates(in: NSApp.mainMenu) }
+        status.$themeMode.sink { _ in refresh() }.store(in: &statusCancellables)
+        status.$petVisible.sink { _ in refresh() }.store(in: &statusCancellables)
+        status.$islandVisible.sink { _ in refresh() }.store(in: &statusCancellables)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -47,8 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    func showMainWindow() {
+    func showMainWindow(navigateTo view: String? = nil) {
         if let window = mainWindow {
+            if let view, let controller = mainController { controller.navigate(to: view) }
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -63,19 +118,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.minSize = NSSize(width: 900, height: 640)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        window.tabbingMode = .disallowed
+        window.isReleasedWhenClosed = false
         window.contentView = controller.webView
         // The WKWebView starts at .zero: assigning it shrinks the window unless it is
         // resized to the content rect and made to follow the window.
         controller.webView.frame = window.contentLayoutRect
         controller.webView.autoresizingMask = [.width, .height]
-        window.setContentSize(NSSize(width: 1440, height: 960))
-        window.center()
+        // Restore the last frame; only a first launch gets the default size and center.
+        let hadSavedFrame = UserDefaults.standard.string(forKey: "NSWindow Frame \(Self.mainWindowAutosaveName)") != nil
+        window.setFrameAutosaveName(Self.mainWindowAutosaveName)
+        if !hadSavedFrame {
+            window.setContentSize(NSSize(width: 1440, height: 960))
+            window.center()
+        }
         window.backgroundColor = NSColor.windowBackgroundColor
         controller.load()
+        if let view { controller.navigate(to: view) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         mainController = controller
         mainWindow = window
+    }
+
+    func reloadMainWindow() {
+        mainController?.webView.reload()
+    }
+
+    /// HUD channel: hide a visible main window, otherwise bring it forward.
+    func toggleMainWindowVisibility() -> Bool {
+        guard let window = mainWindow else { showMainWindow(); return true }
+        if window.isVisible {
+            window.orderOut(nil)
+        } else {
+            showMainWindow()
+        }
+        return true
     }
 }
 
@@ -94,6 +173,7 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     let router: BridgeRouter
     let query: String
     private var webServer: LocalWebServer?
+    private var pendingNavigation: String?
 
     /// `startWebServer`, retained for app lifetime.
     func startWebServer(root: URL) -> LocalWebServer? {
@@ -122,6 +202,20 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         userContent.add(self, name: "aetherListen")
         userContent.add(self, name: "aetherWindowDrag")
         webView.navigationDelegate = self
+    }
+
+    /// Navigate the web UI to a view; queued until the bundle has finished loading.
+    func navigate(to view: String) {
+        pendingNavigation = view
+        flushPendingNavigationIfReady()
+    }
+
+    private var isWebReady = false
+
+    private func flushPendingNavigationIfReady() {
+        guard isWebReady, let view = pendingNavigation, query.isEmpty else { return }
+        pendingNavigation = nil
+        router.push(channel: "aether:navigate", payload: .object(["view": .string(view)]))
     }
 
     func load() {
@@ -211,7 +305,10 @@ final class ShellController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {}
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isWebReady = true
+        flushPendingNavigationIfReady()
+    }
 }
 
 enum ShellPaths {
