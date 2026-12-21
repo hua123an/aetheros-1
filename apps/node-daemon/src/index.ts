@@ -3163,7 +3163,28 @@ async function main(): Promise<void> {
 	const rssCapMb = Number(process.env.AETHER_DAEMON_MAX_RSS_MB ?? 2_048);
 	if (Number.isFinite(rssCapMb) && rssCapMb > 0) {
 		const rssCapBytes = rssCapMb * 1024 * 1024;
+		const cpuCapPercent = Number(process.env.AETHER_DAEMON_MAX_CPU_PERCENT ?? 95);
+		let lastCpu = process.cpuUsage();
+		let lastCpuAt = Date.now();
+		let hotCpuIntervals = 0;
 		const rssGuardTimer = setInterval(() => {
+			const now = Date.now();
+			const cpu = process.cpuUsage(lastCpu);
+			const elapsedMs = Math.max(1, now - lastCpuAt);
+			lastCpu = process.cpuUsage();
+			lastCpuAt = now;
+			const cpuPercent = ((cpu.user + cpu.system) / 1000 / elapsedMs) * 100;
+			if (Number.isFinite(cpuCapPercent) && cpuCapPercent > 0 && cpuPercent >= cpuCapPercent) {
+				hotCpuIntervals += 1;
+			} else hotCpuIntervals = 0;
+			if (hotCpuIntervals >= 3) {
+				hotCpuIntervals = 0;
+				const detail = `daemon CPU ${cpuPercent.toFixed(0)}% exceeds ${cpuCapPercent}% for 3 intervals`;
+				logDaemonEvent("error", detail);
+				emitGlobalEvent({ type: "desktop_notification", title: "内核 CPU 超限", body: `${detail}，正在中止活跃回合` });
+				for (const turn of activeTurns.values()) { try { turn.controller.abort(new Error("Daemon CPU guard: CPU limit exceeded")); } catch { /* settled */ } }
+				for (const dispatch of activeDispatches.values()) { try { dispatch.abort(new Error("Daemon CPU guard: CPU limit exceeded")); } catch { /* settled */ } }
+			}
 			const rss = process.memoryUsage().rss;
 			if (rss <= rssCapBytes) return;
 			const detail = `daemon RSS ${Math.round(rss / 1048576)}MB exceeds ${rssCapMb}MB`;
