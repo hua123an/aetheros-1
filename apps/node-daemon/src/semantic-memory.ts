@@ -11,7 +11,7 @@ import { systemProxy } from "./network-proxy.js";
 import { assertNodeWritesEnabled, dataDir, databasePath } from "./paths.js";
 
 const LEGACY_MODEL = "Xenova/bge-small-zh-v1.5";
-const PREFERRED_MODEL = "Xenova/bge-base-zh-v1.5";
+const PREFERRED_MODEL = "Xenova/bge-small-zh-v1.5";
 const MODEL_CACHE_ROOT = process.env.AETHER_MODEL_CACHE ?? join(dataDir, "models");
 
 function modelCacheDir(model: string): string {
