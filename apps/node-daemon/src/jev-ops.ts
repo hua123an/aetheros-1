@@ -1,5 +1,6 @@
 import { getAppSettings } from "./conversation-config.js";
 import { systemCommandRiskDetails, systemFileWriteRiskDetails } from "./jev-system-risk.js";
+import { reviewCommandSemantics } from "./jev-semantic.js";
 
 type CompressedOutput = { content: string; original_chars: number; compressed_chars: number; lines_truncated: number; estimated_tokens_saved: number; was_compressed: boolean };
 type LeakScanResult = { has_leaks: boolean; leak_count: number; sanitized_text: string; redacted_types: string[] };
@@ -173,6 +174,11 @@ export async function checkJevCommand(command: string, cwd?: string): Promise<Je
 	];
 	for (const [pattern, reason] of broadSearches) if (pattern.test(trimmed) && !(pattern.source.includes("find") && trimmed.includes("-maxdepth"))) return { action: "deny", reason };
 	if (/(?:^|[;&|]\s*)(?:(?:sudo|command)\s+)?(?:tail\s+-f|top|htop|watch\b|less\b|more\b|vim\b|nano\b|vi\b)(?:\s|$)/i.test(trimmed)) return { action: "warn", reasons: ["Interactive or continuous command may block this turn; use a bounded command."] };
+	if (policy.semanticReview === true) {
+		const semantic = await reviewCommandSemantics(trimmed, cwd ?? process.cwd());
+		if (semantic?.verdict === "deny") return { action: "deny", reason: `语义审查拒绝：${semantic.reason}` };
+		if (semantic?.verdict === "confirm") return { action: "require_confirmation", prompt: `语义审查要求确认：${semantic.reason}\n${trimmed}`, reasons: [semantic.reason], risk_score: semantic.risk === "high" ? 0.95 : 0.75, allowRemember: false, requiresUserConfirmation: semantic.risk === "high" };
+	}
 	return { action: "allow" };
 }
 

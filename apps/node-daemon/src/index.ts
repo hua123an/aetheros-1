@@ -3144,6 +3144,35 @@ async function main(): Promise<void> {
 				.catch(() => undefined);
 		}
 	} catch { /* ignore */ }
+	// Daemon self-protection: a long-lived kernel must not grow without bound.
+	// Soft cap aborts in-flight turns/workers; a further 50% over cap exits through
+	// the normal shutdown path so the supervisor starts a clean process.
+	const rssCapMb = Number(process.env.AETHER_DAEMON_MAX_RSS_MB ?? 2_048);
+	if (Number.isFinite(rssCapMb) && rssCapMb > 0) {
+		const rssCapBytes = rssCapMb * 1024 * 1024;
+		const rssGuardTimer = setInterval(() => {
+			const rss = process.memoryUsage().rss;
+			if (rss <= rssCapBytes) return;
+			const detail = `daemon RSS ${Math.round(rss / 1048576)}MB exceeds ${rssCapMb}MB`;
+			logDaemonEvent("error", detail);
+			emitGlobalEvent({ type: "desktop_notification", title: "内核内存超限", body: `${detail}，正在中止活跃回合` });
+			for (const [sessionId, turn] of activeTurns) {
+				try { turn.controller.abort(new Error("Daemon memory guard: RSS limit exceeded")); }
+				catch { /* already settled */ }
+				console.error(`[resource-guard] aborted turn ${sessionId}`);
+			}
+			for (const [dispatchId, dispatch] of activeDispatches) {
+				try { dispatch.abort(new Error("Daemon memory guard: RSS limit exceeded")); }
+				catch { /* already settled */ }
+				console.error(`[resource-guard] aborted dispatch ${dispatchId}`);
+			}
+			if (rss > rssCapBytes * 1.5) {
+				logDaemonEvent("error", `${detail}; exiting for a clean restart`);
+				beginShutdown();
+			}
+		}, 30_000);
+		rssGuardTimer.unref();
+	}
 	const worldRetentionTimer = setInterval(() => {
 		try { const pruned = pruneExpiredWorldObservations(); if (pruned) console.log(`[world-model] pruned ${pruned} expired observation(s)`); }
 		catch (error) { console.error(`[world-model] retention failed: ${error instanceof Error ? error.message : String(error)}`); }

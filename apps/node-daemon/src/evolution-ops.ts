@@ -144,6 +144,31 @@ export function scanEvolutionAnomalies(samples: EvolutionTurnSample[], now = new
 		}
 	}
 
+	// Rule 1b: repeated turn failures — the same tool/provider path keeps dying.
+	const failureWindow = samples.slice(-20);
+	if (failureWindow.length >= 5) {
+		const failures = failureWindow.filter((sample) => sample.outcome === "failed").length;
+		if (failures >= 3 && failures / failureWindow.length >= 0.3) {
+			proposals.push({
+				id: `card-evo-turn-failure-${day}`,
+				title: "自我修复：轮次失败率偏高",
+				summary: `最近 ${failureWindow.length} 轮中有 ${failures} 轮未正常完成（失败/取消），建议检查高频失败工具、超时与预算设置。`,
+				source: "telemetry",
+				rule: "turn_failure",
+				evidence: [
+					{ window: failureWindow.length, failures, failureRate: Math.round((failures / failureWindow.length) * 100) / 100 },
+					...failureWindow.filter((sample) => sample.outcome === "failed").slice(-3).map((sample) => ({ at: sample.at, outcome: sample.outcome, totalMs: sample.totalMs, toolCalls: sample.toolCalls })),
+				],
+				hypothesis: "某个工具通道或预算门禁反复失败，而不是单次偶发",
+				expectedEffect: "失败率回落到 <10%",
+				suggestedFiles: ["apps/node-daemon/src/agent/pi.ts", "apps/node-daemon/src/agent/run-governance.ts"],
+				verification: "对比修复前后 24h 内 failureRate（traces/turn-metrics.jsonl）",
+				riskClass: "observation",
+				metric: { key: "overhead_median", windowMs: RULE_METRICS.turn_overhead.windowMs, baselineMs: 0 },
+			});
+		}
+	}
+
 	// Rule 2: turn overhead — non-provider time (tools, journal, dispatch) dominates.
 	const overheadWindow = recent.slice(-8);
 	if (overheadWindow.length >= 4) {
