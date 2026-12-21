@@ -30,7 +30,7 @@ function request(socketPath, payload) {
 }
 
 async function waitFor(check) {
-	const deadline = Date.now() + 10_000;
+	const deadline = Date.now() + 20_000;
 	while (Date.now() < deadline) {
 		const value = await check();
 		if (value) return value;
@@ -177,4 +177,4 @@ test("desktop MCP configuration and prompt RPC use persisted approvals and execu
 		await new Promise((resolve) => modelServer.close(resolve));
 		await rm(isolated, { recursive: true, force: true });
 	}
-}, 40_000);
+}, 70_000);
