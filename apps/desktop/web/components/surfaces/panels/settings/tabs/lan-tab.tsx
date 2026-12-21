@@ -155,6 +155,10 @@ export const LanTab: FC = () => {
 							手机发一条消息 = 在本机执行代码，因此需要配对码 + 设备令牌 + 总开关（默认关闭）。局域网内 ws:// 为明文，仅建议同一 WiFi 自用。
 						</span>
 					</div>
+					<div style={{ marginTop: "8px", color: "var(--text-secondary)", fontSize: "12px", lineHeight: 1.5 }}>
+						手机审批页（iPhone Safari 可直接打开并“添加到主屏幕”）：
+						<code style={{ marginLeft: 6 }}>{`http://<本机局域网 IP>:${status?.port ?? 8765}/approvals`}</code>
+					</div>
 				</div>
 			</section>
 		</div>

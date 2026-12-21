@@ -3291,6 +3291,8 @@ async function main(): Promise<void> {
 				},
 				prompt: startLanPrompt,
 				abort: (sessionId) => { const turn = activeTurns.get(sessionId); if (!turn) return false; turn.controller.abort(new Error("Aborted by paired LAN device")); return true; },
+				pendingApprovals: () => collectPendingApprovalEvents(),
+				respondApproval: (sessionId, requestId, approved, remember) => respondToJevApproval(sessionId, requestId, approved, remember),
 			}).catch((error) => console.error(`[lan] startup failed: ${error instanceof Error ? error.message : String(error)}`));
 			void dispatchDueTasks();
 			taskSchedulerTimer = setInterval(() => void dispatchDueTasks(), 10_000);
