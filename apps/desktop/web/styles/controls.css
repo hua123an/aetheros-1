@@ -259,3 +259,88 @@
 }
 
 .btw-run-hint.is-error { color: var(--danger); }
+
+.btw-run-action {
+	border: 1px solid var(--border);
+	background: var(--bg);
+	color: var(--text-secondary);
+	font-family: inherit;
+	font-size: 11px;
+	padding: 2px 8px;
+	border-radius: 6px;
+	cursor: pointer;
+	flex: 0 0 auto;
+}
+
+.btw-run-action:hover {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
+.btw-transcript {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-height: 220px;
+	overflow: auto;
+	padding: 2px 0;
+}
+
+.btw-step {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	font-size: 11.5px;
+	color: var(--text-secondary);
+	padding: 3px 0;
+	border-bottom: 1px solid var(--border-subtle);
+}
+
+.btw-step:last-child { border-bottom: 0; }
+
+.btw-step-title {
+	font-weight: 550;
+	color: var(--text);
+}
+
+.btw-step.is-tool_start .btw-step-title::before { content: "▸ "; color: var(--accent); }
+.btw-step.is-tool_end .btw-step-title::before { content: "✓ "; color: var(--ok); }
+.btw-step.is-tool_end.is-error .btw-step-title::before { content: "✗ "; color: var(--danger); }
+.btw-step.is-message .btw-step-title::before { content: "💬 "; }
+
+.btw-step-detail {
+	margin: 0;
+	padding: 4px 8px;
+	border-radius: 6px;
+	background: var(--bg-muted);
+	color: var(--text-secondary);
+	font-family: var(--font-mono, ui-monospace, monospace);
+	font-size: 10.5px;
+	line-height: 1.45;
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 110px;
+	overflow: auto;
+}
+
+.btw-summary {
+	font-size: 11.5px;
+	color: var(--text-secondary);
+}
+
+.btw-summary summary {
+	cursor: pointer;
+	color: var(--accent);
+}
+
+.btw-summary pre {
+	margin: 6px 0 0;
+	padding: 6px 8px;
+	border-radius: 6px;
+	background: var(--bg-muted);
+	font-family: var(--font-mono, ui-monospace, monospace);
+	font-size: 10.5px;
+	white-space: pre-wrap;
+	max-height: 220px;
+	overflow: auto;
+}

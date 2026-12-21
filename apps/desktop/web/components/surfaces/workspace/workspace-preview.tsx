@@ -779,10 +779,18 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 	>({});
 	const [showAllUngrouped, setShowAllUngrouped] = useState(false);
 	const isWorking = Boolean(streaming || conversation?.state?.isStreaming || sending || dispatching || optimisticMessage || runningTools.length > 0);
-	const [btwRuns, setBtwRuns] = useState<Array<{ id: string; task: string; status: "running" | "done" | "failed"; steps: string[]; summary?: string; startedAt: number }>>([]);
+	type BtwStep = { kind: "tool_start" | "tool_end" | "message"; title: string; detail?: string; isError?: boolean; at: number };
+	type BtwRun = { id: string; task: string; status: "running" | "done" | "failed"; steps: BtwStep[]; summary?: string; startedAt: number; expanded: boolean };
+	const [btwRuns, setBtwRuns] = useState<BtwRun[]>([]);
+	const [btwNow, setBtwNow] = useState(() => Date.now());
+	useEffect(() => {
+		if (!btwRuns.some((run) => run.status === "running")) return;
+		const timer = setInterval(() => setBtwNow(Date.now()), 1_000);
+		return () => clearInterval(timer);
+	}, [btwRuns]);
 	useEffect(() => {
 		const handler = (raw: Event) => {
-			const detail = (raw as CustomEvent).detail as { btwId?: unknown; phase?: unknown; step?: unknown; toolName?: unknown; isError?: unknown; text?: unknown; error?: unknown } | undefined;
+			const detail = (raw as CustomEvent).detail as { btwId?: unknown; phase?: unknown; step?: unknown; toolName?: unknown; isError?: unknown; text?: unknown; error?: unknown; detail?: unknown; at?: unknown } | undefined;
 			if (!detail || typeof detail.btwId !== "string") return;
 			const id = detail.btwId;
 			const phase = typeof detail.phase === "string" ? detail.phase : "";
@@ -791,12 +799,14 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 				if (phase === "done") return { ...run, status: "done", summary: typeof detail.text === "string" ? detail.text : run.summary };
 				if (phase === "failed") return { ...run, status: "failed", summary: typeof detail.error === "string" ? detail.error : "子代理失败" };
 				if (phase !== "step") return run;
-				let step = "";
-				if (detail.step === "tool_start" && typeof detail.toolName === "string") step = `调用工具 ${detail.toolName}`;
-				else if (detail.step === "tool_end" && typeof detail.toolName === "string") step = `${detail.toolName} ${detail.isError === true ? "失败" : "完成"}`;
-				else if (detail.step === "message" && typeof detail.text === "string") step = `产出：${detail.text.slice(0, 120)}`;
+				const at = typeof detail.at === "number" ? detail.at : Date.now();
+				const detailText = typeof detail.detail === "string" ? detail.detail : undefined;
+				let step: BtwStep | undefined;
+				if (detail.step === "tool_start" && typeof detail.toolName === "string") step = { kind: "tool_start", title: `调用 ${detail.toolName}`, detail: detailText, at };
+				else if (detail.step === "tool_end" && typeof detail.toolName === "string") step = { kind: "tool_end", title: `${detail.toolName} ${detail.isError === true ? "失败" : "完成"}`, detail: detailText, isError: detail.isError === true, at };
+				else if (detail.step === "message" && typeof detail.text === "string") step = { kind: "message", title: "子代理输出", detail: detail.text, at };
 				if (!step) return run;
-				return { ...run, steps: [...run.steps, step].slice(-8) };
+				return { ...run, steps: [...run.steps, step].slice(-60) };
 			}));
 		};
 		window.addEventListener("aether:btw-event", handler as EventListener);
@@ -1647,7 +1657,8 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 				return true;
 			}
 			const btwId = crypto.randomUUID();
-			setBtwRuns((current) => [{ id: btwId, task: args, status: "running" as const, steps: [] as string[], startedAt: Date.now() }, ...current].slice(0, 3));
+			setBtwNow(Date.now());
+			setBtwRuns((current) => [{ id: btwId, task: args, status: "running" as const, steps: [] as BtwStep[], startedAt: Date.now(), expanded: true }, ...current].slice(0, 3));
 			setAttachmentNotice(`BTW 子代理已启动：${args.slice(0, 80)}${args.length > 80 ? "…" : ""}`);
 			void (async () => {
 				try {
@@ -3307,26 +3318,49 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 					)}
 					{btwRuns.length > 0 && (
 						<div className="btw-panel" role="status" aria-label="BTW 子代理进度">
-							{btwRuns.map((run) => (
-								<div className={`btw-run is-${run.status}`} key={run.id}>
-									<div className="btw-run-head">
-										<span className="btw-run-dot" />
-										<strong>BTW 子代理</strong>
-										<span className="btw-run-task" title={run.task}>{run.task}</span>
-										<span className="btw-run-status">{run.status === "running" ? "运行中" : run.status === "done" ? "已完成" : "失败"}</span>
-										<button type="button" className="btw-run-close" aria-label="关闭 BTW 进度" onClick={() => setBtwRuns((current) => current.filter((item) => item.id !== run.id))}>
-											<X size={12} />
-										</button>
+							{btwRuns.map((run) => {
+								const elapsed = Math.max(0, Math.round(((run.status === "running" ? btwNow : Date.now()) - run.startedAt) / 1000));
+								return (
+									<div className={`btw-run is-${run.status}${run.expanded ? " is-expanded" : ""}`} key={run.id}>
+										<div className="btw-run-head">
+											<span className="btw-run-dot" />
+											<strong>BTW</strong>
+											<span className="btw-run-task" title={run.task}>{run.task}</span>
+											<span className="btw-run-status">{elapsed}s · {run.status === "running" ? "运行中" : run.status === "done" ? "已完成" : "失败"}</span>
+											{run.status === "running" && (
+												<button type="button" className="btw-run-action" onClick={() => { void desktopApi.cancelSubagent(run.id).catch(() => undefined); }}>
+													停止
+												</button>
+											)}
+											<button type="button" className="btw-run-action" onClick={() => setBtwRuns((current) => current.map((item) => item.id === run.id ? { ...item, expanded: !item.expanded } : item))}>
+												{run.expanded ? "收起" : "展开"}
+											</button>
+											<button type="button" className="btw-run-close" aria-label="关闭 BTW 进度" onClick={() => setBtwRuns((current) => current.filter((item) => item.id !== run.id))}>
+												<X size={12} />
+											</button>
+										</div>
+										{run.expanded && (
+											<div className="btw-transcript">
+												{run.steps.length === 0 ? (
+													<span className="btw-run-hint">子代理启动中…</span>
+												) : run.steps.map((step, index) => (
+													<div className={`btw-step is-${step.kind}${step.isError ? " is-error" : ""}`} key={`${run.id}-${index}`}>
+														<span className="btw-step-title">{step.title}</span>
+														{step.detail && <pre className="btw-step-detail">{step.detail}</pre>}
+													</div>
+												))}
+											</div>
+										)}
+										{run.status === "done" && run.summary && (
+											<details className="btw-summary">
+												<summary>最终结果（已并回当前对话）</summary>
+												<pre>{run.summary}</pre>
+											</details>
+										)}
+										{run.status === "failed" && run.summary && <span className="btw-run-hint is-error">{run.summary}</span>}
 									</div>
-									{run.steps.length > 0 && (
-										<ul className="btw-steps">
-											{run.steps.map((step, index) => <li key={`${run.id}-${index}`}>{step}</li>)}
-										</ul>
-									)}
-									{run.status === "running" && <span className="btw-run-hint">前台回合继续运行，完成后会自动并回当前对话。</span>}
-									{run.status === "failed" && run.summary && <span className="btw-run-hint is-error">{run.summary}</span>}
-								</div>
-							))}
+								);
+							})}
 						</div>
 					)}
 					<div className={`reference-composer ${isWorking ? "is-live-steer" : ""}`}>

@@ -859,6 +859,7 @@ const res = isMacOS
 		call<{ success: boolean; appliedCount?: number; error?: string }>("apply_diff_hunks", opts),
 	spawnSubagent: (opts: { goal: string; role?: string; cwd?: string; timeout_secs?: number; sessionId?: string; requestId?: string }) =>
 		call<{ success: boolean; role?: string; goal?: string; summary?: string; error?: string }>("spawn_subagent", opts),
+	cancelSubagent: (requestId: string) => call<{ cancelled: boolean }>("cancel_subagent", { requestId }),
 
 	// ── System Operations ───────────────────────────────────────────────
 	getSystemTelemetry: () =>

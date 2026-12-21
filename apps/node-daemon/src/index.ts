@@ -198,6 +198,7 @@ const subscriptions = new Map<Socket, Set<string>>();
 type ActiveTurn = { controller: AbortController; control?: PiSessionControl; submissionIds: Set<string>; kind?: "gateway"; tools?: Map<string, { toolCallId: string; toolName: string; status: "running" | "updating" }> };
 const activeTurns = new Map<string, ActiveTurn>();
 const pendingJevApprovals = new Map<string, PendingApprovalEvent & { resolve: (approved: boolean, remember?: boolean) => void }>();
+const activeSubagents = new Map<string, AbortController>();
 const activeDispatches = new Map<string, AbortController>();
 /** Sessions whose history is being compacted right now; their journals are temporarily incoherent. */
 const compactingSessions = new Set<string>();
@@ -2063,24 +2064,41 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const emitBtw = (payload: Record<string, unknown>) => {
 							if (parentSessionId) emitSessionEvent(parentSessionId, { type: "btw_event", btwId, role, goal: goal.slice(0, 200), ...payload });
 						};
-						emitBtw({ phase: "started", at: Date.now() });
+						const truncateDetail = (value: unknown, max = 1600): string => {
+							const text = summarizeTurnPayload(value).replace(/\s+/g, " ").trim();
+							return text.length > max ? `${text.slice(0, max)}…` : text;
+						};
+						const controller = new AbortController();
+						activeSubagents.set(btwId, controller);
+						const timeoutSignal = timeout > 0 ? AbortSignal.timeout(timeout * 1000) : undefined;
+						const runSignal = timeoutSignal ? AbortSignal.any([controller.signal, timeoutSignal]) : controller.signal;
+						emitBtw({ phase: "started", at: Date.now(), cwd });
 						try {
 							const result = await runPiTurn({
-								cwd, prompt, tools,
-								...(timeout > 0 ? { signal: AbortSignal.timeout(timeout * 1000) } : {}),
-								onEvent: (event: { type?: string; toolName?: unknown; args?: unknown; isError?: unknown; message?: { role?: string; content?: unknown } }) => {
-									if (event.type === "tool_execution_start" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_start", toolName: event.toolName, args: summarizeTurnPayload(event.args) });
-									else if (event.type === "tool_execution_end" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_end", toolName: event.toolName, isError: event.isError === true });
-									else if (event.type === "message_end" && event.message?.role === "assistant") emitBtw({ phase: "step", step: "message", text: summarizeTurnPayload(event.message.content) });
+								cwd, prompt, tools, signal: runSignal,
+								onEvent: (event: { type?: string; toolName?: unknown; args?: unknown; result?: unknown; isError?: unknown; message?: { role?: string; content?: unknown } }) => {
+									if (event.type === "tool_execution_start" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_start", toolName: event.toolName, detail: truncateDetail(event.args), at: Date.now() });
+									else if (event.type === "tool_execution_end" && typeof event.toolName === "string") emitBtw({ phase: "step", step: "tool_end", toolName: event.toolName, isError: event.isError === true, detail: truncateDetail(event.result), at: Date.now() });
+									else if (event.type === "message_end" && event.message?.role === "assistant") emitBtw({ phase: "step", step: "message", text: truncateDetail(event.message.content, 2400), at: Date.now() });
 								},
 							});
 							const summary = result.text.trim();
 							emitBtw({ phase: "done", at: Date.now(), text: summary });
 							respond(socket, id, { success: true, role, goal, summary });
 						} catch (error) {
-							emitBtw({ phase: "failed", at: Date.now(), error: error instanceof Error ? error.message : String(error) });
+							const reason = controller.signal.aborted ? "用户已取消 BTW 子代理" : error instanceof Error ? error.message : String(error);
+							emitBtw({ phase: "failed", at: Date.now(), error: reason });
 							throw error;
+						} finally {
+							activeSubagents.delete(btwId);
 						}
+						break;
+					}
+					case "cancel_subagent": {
+						const btwId = typeof op.requestId === "string" ? op.requestId.trim() : "";
+						const controller = btwId ? activeSubagents.get(btwId) : undefined;
+						if (controller) controller.abort(new Error("User cancelled BTW subagent"));
+						respond(socket, id, { cancelled: Boolean(controller) });
 						break;
 					}
 					case "write_memory":
