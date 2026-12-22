@@ -796,7 +796,8 @@ async function startLanPrompt(sessionId: string, prompt: string): Promise<Record
 		void (async () => {
 			try {
 				const tools = await withSwarmTools(sessionId, await createFilesystemCapabilityTools(session.cwd));
-				const result = await runPiTurn({ cwd: session.cwd, prompt, history, tools, codingMode: true, ...(modelChoice ? { model: modelChoice } : {}), ...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}), requestToolApproval: (request) => requestJevApproval(sessionId, request, controller), signal: controller.signal, onSessionControl: (control) => { turn.control = control; }, onEvent: (event) => emitSessionEvent(sessionId, event), uiSessionId: sessionId, onUiRequest: (event) => emitSessionEvent(sessionId, event) });
+				const turnModel = await selectTurnModel(prompt, modelChoice, Boolean(session.cwd));
+		const result = await runPiTurn({ cwd: session.cwd, prompt, history, tools, codingMode: true, ...(turnModel ? { model: turnModel } : {}), ...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}), requestToolApproval: (request) => requestJevApproval(sessionId, request, controller), signal: controller.signal, onSessionControl: (control) => { turn.control = control; }, onEvent: (event) => emitSessionEvent(sessionId, event), uiSessionId: sessionId, onUiRequest: (event) => emitSessionEvent(sessionId, event) });
 				for (const message of result.newMessages) await appendAgentMessage(sessionId, message);
 				await recordConversationMemory({ sessionId, cwd: session.cwd, userPrompt: prompt, assistantAnswer: result.text }).catch((error) => console.warn(`[memory] could not save continuity digest for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`));
 				emitSessionEvent(sessionId, { type: "pi_turn_complete", text: result.text });
@@ -914,6 +915,21 @@ function routePrompt(prompt: string, hasWorkspace: boolean): Record<string, unkn
 	if (matches) return decision("code", matches >= 2 || text.length > 100 ? "thinking" : "fast", Math.min(0.98, 0.8 + matches * 0.05), true, `Detected technical engineering keywords (score=${matches})`);
 	if (hasWorkspace && text.length > 10) return decision("code", "fast", 0.7, true, "Contextual fallback: user has an active code workspace");
 	return decision("chat", "fast", 0.75, false, "Standard informational query fallback");
+}
+
+/** Pick the configured fast model for simple prompts; complex prompts keep the session model. */
+async function selectTurnModel(prompt: string, modelChoice: string | { providerId: string; modelId: string } | undefined, hasWorkspace: boolean): Promise<string | { providerId: string; modelId: string } | undefined> {
+	try {
+		const settings = await getAppSettings();
+		const fastRef = typeof settings.fastModel === "string" && settings.fastModel.trim() ? settings.fastModel.trim() : undefined;
+		if (!fastRef) return modelChoice;
+		const route = routePrompt(prompt, hasWorkspace) as { recommended_tier?: unknown };
+		if (route.recommended_tier !== "fast") return modelChoice;
+		const config = await loadAetherPiModelConfig();
+		return parseModelReference(fastRef, config.providers) ?? fastRef;
+	} catch {
+		return modelChoice;
+	}
 }
 
 function respond(socket: Socket, id: string, data: unknown): void {
@@ -1188,6 +1204,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								const turnThinkingLevel = !swarmDispatch && autoThinking
 									? resolveAutomaticThinkingLevel({ prompt, imageCount: images.length, historyMessages: retryHistory.length })
 									: session.thinkingLevel;
+								const turnModel = await selectTurnModel(contextPrompt, modelChoice, Boolean(session.cwd));
 								const result = await runPiTurn({
 									cwd: session.cwd,
 									prompt: contextPrompt,
@@ -1197,7 +1214,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 									continueFromCheckpoint: true,
 									codingMode: !swarmDispatch,
 									...(swarmDispatch ? { providedToolsOnly: true, budget: { maxTotalTokens: 128_000 } } : {}),
-									model: (swarmDispatch ? await swarmCoordinatorModel("dispatch") : undefined) ?? modelChoice,
+									model: (swarmDispatch ? await swarmCoordinatorModel("dispatch") : undefined) ?? turnModel,
 									...(!swarmDispatch && turnThinkingLevel ? { thinkingLevel: turnThinkingLevel } : {}),
 									requestToolApproval: (approval) => {
 										recordTurnMemoryEvent(turnMemoryEvents, "approval", `approval requested: ${approval.toolName}`);
@@ -1434,6 +1451,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 							const turnThinkingLevel = !swarmDispatch && autoThinking
 								? resolveAutomaticThinkingLevel({ prompt, imageCount: images.length, historyMessages: history.length })
 								: session.thinkingLevel;
+							const turnModel = await selectTurnModel(turnPrompt, modelChoice, Boolean(session.cwd));
 							const result = await runPiTurn({
 								cwd: session.cwd,
 								prompt: turnPrompt,
@@ -1442,7 +1460,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								tools,
 								codingMode: !swarmDispatch,
 								...(swarmDispatch ? { providedToolsOnly: true, budget: { maxTotalTokens: 128_000 } } : {}),
-								model: (swarmDispatch ? await swarmCoordinatorModel("dispatch") : undefined) ?? modelChoice,
+								model: (swarmDispatch ? await swarmCoordinatorModel("dispatch") : undefined) ?? turnModel,
 								...(!swarmDispatch && turnThinkingLevel ? { thinkingLevel: turnThinkingLevel } : {}),
 								requestToolApproval: (approval) => {
 									recordTurnMemoryEvent(turnMemoryEvents, "approval", `approval requested: ${approval.toolName}`);
