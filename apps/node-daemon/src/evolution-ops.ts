@@ -26,6 +26,8 @@ export type EvolutionTurnSample = {
 	modelMs: number | null;
 	/** Cumulative non-provider time since the first model call (journal, tools, dispatch). */
 	preCallMs: number | null;
+	/** Model that produced the turn's calls; absent on samples written before this was recorded. */
+	model?: string | null;
 };
 
 const METRICS_DIR = () => join(dataDir, "traces");

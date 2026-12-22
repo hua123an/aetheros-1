@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, parseClientRequest, type ClientRequest, type ServerMessage, type SessionInfo } from "./protocol.js";
+import { routePrompt } from "./prompt-routing.js";
 import { sessionEventReplay } from "./event-replay.js";
 import { dataDir, socketPath } from "./paths.js";
 import { daemonLogPath, logDaemonEvent } from "./daemon-log.js";
@@ -942,28 +943,19 @@ async function tryFastReadOnlyIntent(prompt: string, cwd: string): Promise<{ too
 	return null;
 }
 
-function routePrompt(prompt: string, hasWorkspace: boolean): Record<string, unknown> {
-	const text = prompt.trim();
-	const decision = (mode: string, tier: string, confidence: number, requiresWorkspace: boolean, reason: string) => ({ mode, recommended_tier: tier, confidence, requires_workspace: requiresWorkspace, reason });
-	if (!text) return decision("chat", "fast", 0.95, false, "Empty prompt defaults to lightweight chat");
-	if (/(全栈重构|全面重构|架构重构|迁移到|模块重写|性能优化专项|深度分析整个项目)|\b(refactor the entire|rewrite architecture|migrate from .* to|deep architecture review)\b/i.test(text)) {
-		return decision("code", "max", 0.96, true, "Detected heavy architectural refactoring intent");
-	}
-	const chatPatterns = [/^(你好|您好|hi|hello|hey|在吗|在不在)[\s!！?？~.]*$/i, /^(谢谢|多谢|thanks|thank you|ok|好的|收到|了解|明白)[\s!！?？~.]*$/i, /(解释一下|是什么|为什么|怎么理解|区别是什么|对比|聊聊|讲个笑话|写首诗|翻译|介绍一下)/i, /\b(explain|what is|why is|difference between|compare|tell me about|translate)\b/i];
-	const codePatterns = [/(重构|写一个|实现|改bug|修复|编写|报错|代码|函数|组件|接口|单测|构建|编译|依赖|安装|部署|提交|分支)/i, /(跑不起来|跑一下|跑试试|试试看|运行一下|跑下|跑通|启不来|打不开)/i, /(加个|做个|弄个|搞个|补个).*(弹窗|按钮|页面|功能|接口|样式|组件|卡片|列表|表单|路由|输入框)/i, /\.(ts|tsx|js|jsx|py|go|c|cpp|h|java|swift|json|ya?ml|html|css|vue|svelte)\b/i, /```[a-z0-9_-]*\n[\s\S]*?\n```/i];
-	if (chatPatterns.some((pattern) => pattern.test(text)) && !codePatterns.some((pattern) => pattern.test(text))) return decision("chat", "fast", 0.95, false, "Matched conversational inquiry or explanation");
-	const matches = codePatterns.filter((pattern) => pattern.test(text)).length;
-	if (matches) return decision("code", matches >= 2 || text.length > 100 ? "thinking" : "fast", Math.min(0.98, 0.8 + matches * 0.05), true, `Detected technical engineering keywords (score=${matches})`);
-	if (hasWorkspace && text.length > 10) return decision("code", "fast", 0.7, true, "Contextual fallback: user has an active code workspace");
-	return decision("chat", "fast", 0.75, false, "Standard informational query fallback");
-}
-
-/** Pick the configured fast model for simple prompts; complex prompts keep the session model. */
+/**
+ * Pick the configured fast model only when the user opted in with `fastModelForChat`.
+ *
+ * Measured through the Magpie gateway, the cheap model answered a one-line prompt in
+ * 0.9-1.0s and the session model in 0.7-0.8s: there was no latency to win, while multi-step
+ * engineering turns got worse answers and more tool calls. Chat routing is therefore opt-in
+ * instead of the default.
+ */
 async function selectTurnModel(prompt: string, modelChoice: string | { providerId: string; modelId: string } | undefined, hasWorkspace: boolean): Promise<string | { providerId: string; modelId: string } | undefined> {
 	try {
 		const settings = await getAppSettings();
 		const fastRef = typeof settings.fastModel === "string" && settings.fastModel.trim() ? settings.fastModel.trim() : undefined;
-		if (!fastRef) return modelChoice;
+		if (!fastRef || settings.fastModelForChat !== true) return modelChoice;
 		const route = routePrompt(prompt, hasWorkspace) as { recommended_tier?: unknown };
 		if (route.recommended_tier !== "fast") return modelChoice;
 		const config = await loadAetherPiModelConfig();

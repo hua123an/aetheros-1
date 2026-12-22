@@ -410,6 +410,26 @@ export function isMcpToolName(name: string): boolean {
 }
 
 /**
+ * Largest tool batch one `tool_search` call may load. Loaded tools stay declared for the rest of
+ * the turn, so one oversized request would make every later model call in that turn pay for
+ * hundreds of MCP schemas.
+ */
+export const TOOL_SEARCH_MAX_BATCH = 8;
+
+export function createToolSearchLimitGuardExtension(): ExtensionFactory {
+	return (pi) => {
+		pi.on("tool_call", (event) => {
+			const candidate = event as unknown as { toolName?: unknown; input?: Record<string, unknown> };
+			if (candidate.toolName !== "tool_search" || !candidate.input) return;
+			const requested = Number(candidate.input.limit);
+			if (!Number.isFinite(requested) || requested > TOOL_SEARCH_MAX_BATCH) {
+				candidate.input.limit = TOOL_SEARCH_MAX_BATCH;
+			}
+		});
+	};
+}
+
+/**
  * Decide which MCP/custom tools should be marked `exposure: "deferred"` and loaded lazily via Pi's
  * official `tool_search` BM25 extension rather than bloating the initial system prompt.
  */
@@ -1391,6 +1411,7 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 			createActiveToolContextExtension(toolSearchPlan.activeToolNames, { allowAutoSwarm: executionSource !== "swarm_worker", lean: leanContext }),
 			createPersonaContextExtension(persona),
 			...(toolSearchPlan.enableToolSearch ? [createToolSearchExtension()] : []),
+			createToolSearchLimitGuardExtension(),
 			createProviderResponseTelemetryExtension(() => activeTurnCtx.onProviderStatus, { dynamic: true }),
 			(pi) => {
 				const skillCatalogBudget = (provider?: string, modelId?: string): number => {
@@ -2169,6 +2190,7 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 				toolCalls: auditEntry.toolCalls,
 				modelMs: calls.reduce((sum, call) => sum + (call.totalMs ?? 0), 0),
 				preCallMs: auditTimer.flags().preCallMs ?? null,
+				model: session?.model ? `${session.model.provider}/${session.model.id}` : null,
 			});
 		}
 		const usage = governance.usage();
@@ -2539,6 +2561,7 @@ export async function createWarmInteractivePiSession(
 						toolCalls: auditEntry.toolCalls,
 						modelMs: calls.reduce((sum, call) => sum + (call.totalMs ?? 0), 0),
 						preCallMs: auditTimer.flags().preCallMs ?? null,
+						model: session.model ? `${session.model.provider}/${session.model.id}` : null,
 					});
 				}
 				try { turnOptions.onUsage?.(governance.usage()); }
