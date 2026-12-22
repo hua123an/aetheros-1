@@ -967,7 +967,11 @@ async function selectTurnModel(prompt: string, modelChoice: string | { providerI
 		const route = routePrompt(prompt, hasWorkspace) as { recommended_tier?: unknown };
 		if (route.recommended_tier !== "fast") return modelChoice;
 		const config = await loadAetherPiModelConfig();
-		return parseModelReference(fastRef, config.providers) ?? fastRef;
+		const resolved = parseModelReference(fastRef, config.providers);
+		// parseModelReference has a last-resort split on "/" that returns a provider
+		// that may not exist; only switch when the provider+model really is configured.
+		const usable = resolved && config.providers.some((provider) => provider.providerId === resolved.providerId && provider.models.some((model) => model.id === resolved.modelId));
+		return usable ? resolved : modelChoice;
 	} catch {
 		return modelChoice;
 	}
