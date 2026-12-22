@@ -3516,6 +3516,12 @@ if (injectedFault === "uncaught" || injectedFault === "rejection") {
 }
 process.on("SIGINT", beginShutdown);
 process.on("SIGTERM", beginShutdown);
+// The desktop shell may close while a turn is running. A terminal-style SIGHUP
+// must not take the resident daemon (and its workers) down with it.
+process.on("SIGHUP", () => {
+	logDaemonEvent("warn", "SIGHUP ignored; daemon keeps running");
+	console.error("[daemon] SIGHUP ignored; daemon keeps running");
+});
 
 main().catch((error) => {
 	// Startup failures (for example another daemon already owning the socket) are

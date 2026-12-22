@@ -74,10 +74,12 @@ final class DaemonSupervisor: @unchecked Sendable {
         childEnv["AETHER_RUNTIME_SOURCE"] = kernel.source.rawValue
         childEnv["AETHER_RUNTIME_DIR"] = kernel.runtimeDir
         proc.environment = childEnv
-        // stdio inherit
-        proc.standardInput = FileHandle.standardInput
-        proc.standardOutput = FileHandle.standardOutput
-        proc.standardError = FileHandle.standardError
+        // Do not tie the resident daemon to the app's stdio: when the shell quits,
+        // inherited descriptors can close and a SIGHUP/EPIPE can take the daemon
+        // down together with the UI. Diagnostics go to ~/.aether/logs/daemon.log.
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         do { try proc.run() } catch { return false }
         lock.lock(); child = proc; lock.unlock()
 
