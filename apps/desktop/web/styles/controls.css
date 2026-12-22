@@ -431,3 +431,22 @@
 .agent-plan-steps li.is-completed { color: var(--text-tertiary); text-decoration: line-through; }
 .agent-plan-mark { width: 14px; flex: 0 0 14px; text-align: center; color: var(--accent); }
 .agent-plan-steps li.is-completed .agent-plan-mark { color: var(--ok); }
+
+.agent-plan-index {
+	flex: 0 0 auto;
+	color: var(--text-tertiary);
+	font-variant-numeric: tabular-nums;
+	font-size: 11px;
+	padding-top: 1px;
+}
+
+.agent-plan-panel {
+	box-shadow: var(--shadow-soft);
+}
+
+.agent-plan-note {
+	padding: 6px 8px;
+	border-radius: 7px;
+	background: var(--bg-muted);
+	line-height: 1.45;
+}

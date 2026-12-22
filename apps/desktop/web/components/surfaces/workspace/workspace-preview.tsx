@@ -1031,6 +1031,7 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 			}
 
 			if (message.role === "toolResult") {
+				if (message.toolName === "update_plan") return;
 				let match = currentActions.find((a) => a.output === undefined && (a.id === message.toolCallId || a.name === message.toolName || !a.name));
 				if (!match && message.toolCallId) {
 					// Search backwards in previously flushed actions items
@@ -1136,6 +1137,7 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 				if (toolCallBlocks.length > 0) {
 					activityStart ??= index;
 					for (const tc of toolCallBlocks) {
+						if (tc.name === "update_plan") continue;
 						const actionId = tc.id || `tc_${index}_${currentActions.length}`;
 						if (seenActionIds.has(actionId)) {
 							continue;
@@ -3383,7 +3385,8 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 							<ol className="agent-plan-steps">
 								{agentPlan.steps.map((step, index) => (
 									<li key={`${index}-${step.title}`} className={`is-${step.status}`}>
-										<span className="agent-plan-mark">{step.status === "completed" ? "✓" : step.status === "in_progress" ? "…" : "○"}</span>
+										<span className="agent-plan-mark">{step.status === "completed" ? "✓" : step.status === "in_progress" ? "▸" : "○"}</span>
+										<span className="agent-plan-index">{index + 1}.</span>
 										<span>{step.title}</span>
 									</li>
 								))}
