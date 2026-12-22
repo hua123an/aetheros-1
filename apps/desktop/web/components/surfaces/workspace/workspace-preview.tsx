@@ -786,6 +786,18 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 	type SubagentNode = { id: string; parentId: string | null; kind: "task" | "tool" | "message" | "step"; title: string; detail?: string; status: "running" | "done" | "failed"; isError?: boolean; at: number };
 	type SubagentTask = { id: string; parentId: string | null; kind: "readonly" | "write" | "swarm"; title: string; status: "running" | "done" | "failed"; startedAt: number; finishedAt?: number; summary?: string; nodes: SubagentNode[] };
 	const [subagentTasks, setSubagentTasks] = useState<SubagentTask[]>([]);
+	type PlanStep = { title: string; status: "pending" | "in_progress" | "completed" };
+	const [agentPlan, setAgentPlan] = useState<{ steps: PlanStep[]; explanation?: string; updatedAt: number } | null>(null);
+	useEffect(() => {
+		const handler = (raw: Event) => {
+			const plan = (raw as CustomEvent).detail as { steps?: unknown; explanation?: unknown; updatedAt?: unknown } | undefined;
+			if (!plan || !Array.isArray(plan.steps)) return;
+			const steps = plan.steps.filter((step): step is PlanStep => Boolean(step && typeof step === "object" && typeof (step as { title?: unknown }).title === "string"));
+			if (steps.length) setAgentPlan({ steps, explanation: typeof plan.explanation === "string" ? plan.explanation : undefined, updatedAt: typeof plan.updatedAt === "number" ? plan.updatedAt : Date.now() });
+		};
+		window.addEventListener("aether:plan-event", handler as EventListener);
+		return () => window.removeEventListener("aether:plan-event", handler as EventListener);
+	}, []);
 	useEffect(() => {
 		const handler = (raw: Event) => {
 			const task = (raw as CustomEvent).detail as SubagentTask | undefined;
@@ -3358,6 +3370,24 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 									🔄 换个方向
 								</button>
 							</div>
+						</div>
+					)}
+					{agentPlan && (
+						<div className="agent-plan-panel" role="status" aria-label="当前任务计划">
+							<div className="agent-plan-head">
+								<span>任务计划</span>
+								<span className="agent-plan-progress">{agentPlan.steps.filter((step) => step.status === "completed").length}/{agentPlan.steps.length}</span>
+								<button type="button" className="btw-run-close" aria-label="关闭任务计划" onClick={() => setAgentPlan(null)}><X size={12} /></button>
+							</div>
+							{agentPlan.explanation && <div className="agent-plan-note">{agentPlan.explanation}</div>}
+							<ol className="agent-plan-steps">
+								{agentPlan.steps.map((step, index) => (
+									<li key={`${index}-${step.title}`} className={`is-${step.status}`}>
+										<span className="agent-plan-mark">{step.status === "completed" ? "✓" : step.status === "in_progress" ? "…" : "○"}</span>
+										<span>{step.title}</span>
+									</li>
+								))}
+							</ol>
 						</div>
 					)}
 					{subagentTasks.length > 0 && (

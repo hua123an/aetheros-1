@@ -352,7 +352,7 @@ export function shouldDeferOptionalTools(): boolean {
  * declared after `tool_search` finds it.
  */
 export const ALWAYS_ACTIVE_TOOL_NAMES = new Set([
-	"read", "write", "edit", "bash", "bash_background", "bash_status", "grep", "find", "ls", "ask_user", "tool_search",
+	"read", "write", "edit", "bash", "bash_background", "bash_status", "grep", "find", "ls", "ask_user", "update_plan", "tool_search",
 ]);
 
 /** Aggressive deferral is opt-in: `AETHER_DEFER_OPTIONAL_TOOLS=aggressive` or `aggressiveToolDeferral` in settings. */
@@ -959,7 +959,7 @@ export const AETHEROS_PREAMBLE = [
 	"",
 	"Execution policy:",
 	"- Simple request (one file, one command, one answer): act immediately. Do not write a plan, do not narrate, use the fewest tool calls, then answer.",
-	"- Complex request (multi-file, debugging, build/test, migration): first produce a short numbered plan (2-5 steps), then execute in order. Parallelize independent reads/searches; do not repeat a read you already have.",
+	"- Complex request (multi-file, debugging, build/test, migration): first produce a short numbered plan (2-5 steps) and publish it with update_plan, then execute in order and update statuses. Parallelize independent reads/searches; do not repeat a read you already have.",
 	"- Prefer direct tools over asking the user. Ask only when a missing choice genuinely changes the result.",
 	"- Verify before claiming done. Stop when the requested outcome is met; do not keep exploring for completeness.",
 	"- Keep the final answer concise: what changed, what was verified, and any remaining risk.",
@@ -1100,6 +1100,27 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 		const hasMandate = Boolean(getMandateId());
 		const activeTools = minimalContext ? (textOnly ? [] : tools) : [
 			...tools,
+			{
+				name: "update_plan",
+				label: "Update structured plan",
+				description: "Maintain a short structured plan for a complex task. Call this for multi-step work, and update statuses as steps start/finish. Simple one-step requests should not use it.",
+				parameters: Type.Object({
+					steps: Type.Array(Type.Object({
+						title: Type.String({ minLength: 1, maxLength: 200 }),
+						status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")]),
+					}), { minItems: 1, maxItems: 8 }),
+					explanation: Type.Optional(Type.String({ maxLength: 300 })),
+				}),
+				execute: async (_callId: string, params: { steps: Array<{ title: string; status: "pending" | "in_progress" | "completed" }>; explanation?: string }) => {
+					const steps = Array.isArray(params?.steps) ? params.steps.slice(0, 8).map((step) => ({
+						title: String(step?.title ?? "").slice(0, 200),
+						status: step?.status === "completed" ? "completed" as const : step?.status === "in_progress" ? "in_progress" as const : "pending" as const,
+					})).filter((step) => step.title.trim().length > 0) : [];
+					if (!steps.length) return { content: [{ type: "text" as const, text: "Plan requires at least one step." }], details: undefined, isError: true };
+					activeTurnCtx.onUiRequest?.({ type: "plan_updated", plan: { steps, explanation: params?.explanation, updatedAt: Date.now() } });
+					return { content: [{ type: "text" as const, text: `Plan updated: ${steps.map((step) => `${step.status === "completed" ? "[x]" : step.status === "in_progress" ? "[>]" : "[ ]"} ${step.title}`).join(" | ")}` }], details: undefined };
+				},
+			} as unknown as ToolDefinition,
 			...(uiSessionId && activeTurnCtx.onUiRequest ? [{
 				name: "ask_user",
 				label: "Ask user interactively",

@@ -922,6 +922,10 @@ export function App() {
 				void refresh();
 				return;
 			}
+			if (eventType === "plan_updated") {
+				window.dispatchEvent(new CustomEvent("aether:plan-event", { detail: (payload.event as Record<string, unknown>).plan }));
+				return;
+			}
 			if (eventType === "subagent_event") {
 				window.dispatchEvent(new CustomEvent("aether:subagent-event", { detail: (payload.event as Record<string, unknown>).task }));
 				return;
