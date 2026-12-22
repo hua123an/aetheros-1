@@ -63,12 +63,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindow: NSWindow?
     private var mainController: ShellController?
     private var statusCancellables: Set<AnyCancellable> = []
+    private var shellMenu: NSMenu?
+    private var mainMenuObservation: NSKeyValueObservation?
+    private var editShortcutMonitor: Any?
 
     override init() { super.init(); Self.shared = self }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = ShellMenu.build()
-        ShellMenu.refreshStates(in: NSApp.mainMenu)
+        installShellMainMenu()
+        observeMainMenu()
+        installEditShortcutMonitor()
+        ShellMenu.refreshStates(in: shellMenu)
         observeShellStatus()
         showMainWindow()
         ShellActions.refreshThemeModeFromSettings()
@@ -80,16 +85,96 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    /// SwiftUI owns `NSApp.mainMenu` for scene-based apps: assigning our menu in
+    /// `applicationDidFinishLaunching` alone was silently undone and the running
+    /// app showed the stock App/View/Window/Help bar. Install ours and keep
+    /// re-installing it whenever SwiftUI (or anything else) swaps it back.
+    private func installShellMainMenu() {
+        let menu = shellMenu ?? ShellMenu.build()
+        shellMenu = menu
+        if NSApp.mainMenu !== menu { NSApp.mainMenu = menu }
+        if let services = menu.items.first?.submenu?.item(withTitle: "服务")?.submenu,
+           NSApp.servicesMenu !== services {
+            NSApp.servicesMenu = services
+        }
+        if let windows = menu.item(withTitle: "窗口")?.submenu, NSApp.windowsMenu !== windows {
+            NSApp.windowsMenu = windows
+        }
+    }
+
+    /// WKWebView does not always claim the standard edit selectors through the
+    /// menu responder chain. Keep a local Cmd+C/V/X/A/Z monitor as a fallback and
+    /// send the standard action to the first responder first; if nothing handles
+    /// it, use the web editing commands directly.
+    private func installEditShortcutMonitor() {
+        guard editShortcutMonitor == nil else { return }
+        editShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  event.modifierFlags.contains(.command),
+                  !event.modifierFlags.contains(.control),
+                  !event.modifierFlags.contains(.option),
+                  let key = event.charactersIgnoringModifiers?.lowercased()
+            else { return event }
+            let shift = event.modifierFlags.contains(.shift)
+            let selector: Selector?
+            switch key {
+            case "c": selector = Selector(("copy:"))
+            case "v": selector = Selector(("paste:"))
+            case "x": selector = Selector(("cut:"))
+            case "a": selector = Selector(("selectAll:"))
+            case "z": selector = Selector((shift ? "redo:" : "undo:"))
+            default: selector = nil
+            }
+            guard let selector else { return event }
+            if NSApp.sendAction(selector, to: nil, from: self) { return nil }
+            self.fallbackWebEdit(key: key)
+            return nil
+        }
+    }
+
+    private func fallbackWebEdit(key: String) {
+        guard let webView = mainController?.webView else { return }
+        switch key {
+        case "c":
+            webView.evaluateJavaScript("document.execCommand('copy')", completionHandler: nil)
+        case "x":
+            webView.evaluateJavaScript("document.execCommand('cut')", completionHandler: nil)
+        case "a":
+            webView.evaluateJavaScript("document.execCommand('selectAll')", completionHandler: nil)
+        case "z":
+            webView.evaluateJavaScript("document.execCommand('undo')", completionHandler: nil)
+        case "v":
+            let text = NSPasteboard.general.string(forType: .string) ?? ""
+            guard !text.isEmpty else { return }
+            let encoded = (try? JSONSerialization.data(withJSONObject: [text], options: []))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+            let json = String(encoded.dropFirst().dropLast()) // extract the quoted JSON string
+            webView.evaluateJavaScript("document.execCommand('insertText', false, \(json))", completionHandler: nil)
+        default: break
+        }
+    }
+
+    private func observeMainMenu() {
+        guard mainMenuObservation == nil else { return }
+        mainMenuObservation = NSApp.observe(\.mainMenu, options: [.new]) { [weak self] _, _ in
+            guard let self, let menu = self.shellMenu, NSApp.mainMenu !== menu else { return }
+            self.installShellMainMenu()
+        }
+    }
+
     /// The web settings page can change the theme while the native menu is
     /// closed; re-read the persisted mode so the checkmark follows it.
     @objc private func applicationBecameActive() {
+        installShellMainMenu()
         ShellActions.refreshThemeModeFromSettings()
     }
 
     /// Keep main-menu checkmarks and 显示/隐藏 verbs in step with ShellStatus.
     private func observeShellStatus() {
         let status = ShellStatus.shared
-        let refresh: () -> Void = { ShellMenu.refreshStates(in: NSApp.mainMenu) }
+        let refresh: () -> Void = { [weak self] in
+            ShellMenu.refreshStates(in: self?.shellMenu ?? NSApp.mainMenu)
+        }
         status.$themeMode.sink { _ in refresh() }.store(in: &statusCancellables)
         status.$petVisible.sink { _ in refresh() }.store(in: &statusCancellables)
         status.$islandVisible.sink { _ in refresh() }.store(in: &statusCancellables)
