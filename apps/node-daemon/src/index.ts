@@ -2,9 +2,9 @@ import { setForegroundContext } from "./foreground-context.js";
 import { activeTaskRuns } from "./task-runtime-control.js";
 import { createConnection, createServer, type Socket } from "node:net";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, chmod, mkdir, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, parseClientRequest, type ClientRequest, type ServerMessage, type SessionInfo } from "./protocol.js";
 import { sessionEventReplay } from "./event-replay.js";
@@ -901,6 +901,47 @@ function parseImages(value: unknown): ImageContent[] {
 	return images;
 }
 
+/** Deterministic read-only fast path: no model, no tool schema, no runtime context. */
+async function tryFastReadOnlyIntent(prompt: string, cwd: string): Promise<{ tool: string; text: string } | null> {
+	const trimmed = prompt.trim();
+	if (!trimmed || trimmed.length > 500 || /\n/.test(trimmed)) return null;
+	const root = await realpath(resolve(cwd)).catch(() => null);
+	if (!root) return null;
+	const inside = (target: string): boolean => {
+		const rel = relative(root, target);
+		return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+	};
+	const expand = (raw: string): string => {
+		const value = raw.trim().replace(/^["'`]|["'`]$/g, "").replace(/^~(?=$|\/)/, process.env.HOME ?? "~");
+		return resolve(root, value);
+	};
+	const readMatch = /^(?:\/read|读取|查看文件|打开文件|看一下|看下|read)\s+(?:文件\s*)?(.+)$/i.exec(trimmed);
+	const lsMatch = /^(?:\/ls|\/list|列出|目录|list|ls)(?:\s+(.*))?$/i.exec(trimmed);
+	const targetToken = (readMatch?.[1] ?? lsMatch?.[1] ?? "").trim();
+	if (readMatch) {
+		if (!targetToken || (!/[\/.]/.test(targetToken) && !existsSync(expand(targetToken)))) return null;
+		const target = await realpath(expand(targetToken)).catch(() => null);
+		if (!target || !inside(target)) return null;
+		const info = await stat(target).catch(() => null);
+		if (!info?.isFile()) return null;
+		const raw = await readFile(target, "utf8").catch(() => null);
+		if (raw === null) return null;
+		const text = raw.length > 32_000 ? `${raw.slice(0, 32_000)}\n\n[快速通道已截断，完整内容请用 read 工具]` : raw;
+		return { tool: "read", text: `**快速通道 · read** \`${relative(root, target) || "."}\`\n\n${text}` };
+	}
+	if (lsMatch) {
+		const target = targetToken ? await realpath(expand(targetToken)).catch(() => null) : root;
+		if (!target || !inside(target)) return null;
+		const info = await stat(target).catch(() => null);
+		if (!info?.isDirectory()) return null;
+		const entries = await readdir(target, { withFileTypes: true }).catch(() => null);
+		if (!entries) return null;
+		const lines = entries.sort((a, b) => a.name.localeCompare(b.name)).slice(0, 200).map((entry) => `${entry.isDirectory() ? "📁" : "  "} ${entry.name}${entry.isDirectory() ? "/" : ""}`);
+		return { tool: "ls", text: `**快速通道 · ls** \`${relative(root, target) || "."}\`\n\n${lines.join("\n")}${entries.length > 200 ? `\n… 还有 ${entries.length - 200} 项` : ""}` };
+	}
+	return null;
+}
+
 function routePrompt(prompt: string, hasWorkspace: boolean): Record<string, unknown> {
 	const text = prompt.trim();
 	const decision = (mode: string, tier: string, confidence: number, requiresWorkspace: boolean, reason: string) => ({ mode, recommended_tier: tier, confidence, requires_workspace: requiresWorkspace, reason });
@@ -1390,6 +1431,21 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					let initialUserEventPending = true;
 					if (submissionId) setConversationSubmissionStatus(request.sessionId, submissionId, "running");
 					respond(socket, id, { type: "prompt", status: "started", ...(submissionId ? { submissionId } : {}), sessionId: request.sessionId });
+					const fastIntent = images.length === 0 ? await tryFastReadOnlyIntent(prompt, session.cwd) : null;
+					if (fastIntent) {
+						const assistantMessage = { role: "assistant" as const, content: [{ type: "text" as const, text: fastIntent.text }], timestamp: Date.now() };
+						const entryId = await appendAgentMessage(request.sessionId, assistantMessage as AgentMessage);
+						if (submissionId) setConversationSubmissionStatus(request.sessionId, submissionId, "succeeded");
+						emitSessionEvent(request.sessionId, { type: "agent_start" });
+						emitSessionEvent(request.sessionId, { type: "message_start", message: { ...assistantMessage, entryId } });
+						emitSessionEvent(request.sessionId, { type: "message_end", message: { ...assistantMessage, entryId } });
+						emitSessionEvent(request.sessionId, { type: "turn_end", message: { ...assistantMessage, entryId }, toolResults: [] });
+						emitSessionEvent(request.sessionId, { type: "agent_end" });
+						emitSessionEvent(request.sessionId, { type: "pi_turn_complete", text: fastIntent.text });
+						emitSessionEvent(request.sessionId, { type: "agent_settled", status: "succeeded" });
+						activeTurns.delete(request.sessionId);
+						break;
+					}
 					// /swarm <需求> 交给协调者，由它决定拆几个 agent；/swarm 单条只报状态。
 					const routed = await routeSwarmCommand(request.sessionId, prompt);
 					if (routed.kind === "status" || routed.kind === "guard") {
