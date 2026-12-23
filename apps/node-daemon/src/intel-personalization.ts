@@ -32,6 +32,27 @@ const TOPICS: Array<{ id: string; label: string; aliases: string[] }> = [
 	{ id: "local-first", label: "Local-first / 隐私", aliases: ["local-first", "self-hosted", "privacy", "私有化", "本地优先"] },
 ];
 
+/** Broad topics are common in any AI note, so they must not drown out specific ones. */
+const TOPIC_BASE: Record<string, number> = {
+	agent: 1.2,
+	"coding-agent": 1.1,
+	"model-release": 0.35,
+	"local-llm": 0.9,
+	memory: 0.9,
+	inference: 0.7,
+	macos: 1.0,
+	ios: 0.8,
+	"browser-automation": 1.0,
+	rust: 0.7,
+	typescript: 0.8,
+	python: 0.5,
+	"pcb-eda": 1.0,
+	"reverse-engineering": 0.9,
+	swarm: 0.9,
+	"data-analysis": 0.6,
+	"local-first": 0.8,
+};
+
 const CATEGORY_WEIGHT: Record<string, number> = {
 	project: 3,
 	preference: 3,
@@ -92,14 +113,20 @@ export function deriveIntelInterests(sources: Array<{ text: string; multiplier: 
 		if (!text) continue;
 		for (const topic of TOPICS) {
 			const hits = collectMatches(text, topic.aliases);
-			if (hits) score.set(topic.id, (score.get(topic.id) ?? 0) + hits * multiplier);
+			if (!hits) continue;
+			const base = TOPIC_BASE[topic.id] ?? 0.8;
+			// Repeated mentions saturate: the fifth "agent" in a note is not five times
+			// more important than the first, and raw multiplication let broad words win.
+			score.set(topic.id, (score.get(topic.id) ?? 0) + Math.log2(1 + hits) * multiplier * base);
 		}
 	}
+	const max = Math.max(0, ...score.values());
+	if (max <= 0) return [];
 	return TOPICS
 		.map((topic) => ({
 			id: topic.id,
 			label: topic.label,
-			weight: Math.min(10, Math.round((score.get(topic.id) ?? 0) * 10) / 10),
+			weight: Math.round(((score.get(topic.id) ?? 0) / max) * 100) / 10,
 			aliases: topic.aliases,
 		}))
 		.filter((topic) => topic.weight > 0)
@@ -130,13 +157,21 @@ export async function buildIntelInterestProfile(): Promise<IntelInterestProfile>
 		.filter(([key]) => !["avatar", "avatarUrl", "avatarEmoji", "updatedAt", "synced"].includes(key))
 		.map(([, value]) => typeof value === "string" ? value : "")
 		.join("\n");
-	const sources: Array<{ text: string; multiplier: number }> = [{ text: profileText, multiplier: 2 }];
+	const sources: Array<{ text: string; multiplier: number }> = [{ text: profileText, multiplier: 1.5 }];
 	for (const memory of memories.memories) {
 		const category = typeof memory.category === "string" ? memory.category : "experience";
 		const content = typeof memory.content === "string" ? memory.content : "";
-		sources.push({ text: content, multiplier: CATEGORY_WEIGHT[category] ?? 1 });
+		const importance = typeof memory.importance === "number" ? memory.importance : 0.6;
+		const updatedAt = typeof memory.updatedAt === "string" ? Date.parse(memory.updatedAt) : NaN;
+		const ageDays = Number.isFinite(updatedAt) ? Math.max(0, (Date.now() - updatedAt) / 86_400_000) : 90;
+		// A six-month-old project note should still count, but not as much as one from last week.
+		const recency = 0.5 + 0.5 * Math.exp(-ageDays / 90);
+		sources.push({
+			text: content,
+			multiplier: (CATEGORY_WEIGHT[category] ?? 1) * (0.6 + importance * 0.8) * recency,
+		});
 	}
-	sources.push({ text: handbook, multiplier: 0.8 }, { text: projects, multiplier: 1.5 });
+	sources.push({ text: handbook, multiplier: 0.6 }, { text: projects, multiplier: 1.2 });
 	return { interests: deriveIntelInterests(sources) };
 }
 

@@ -17,7 +17,6 @@ import {
 } from "../../icons.tsx";
 import type { GitStatusResult } from "../../../types.ts";
 import type { PersonalGoalRecord, TodayBriefing, View } from "../../../lib/app-types.ts";
-import type { HomeDigest } from "../../../types.ts";
 import {
 	desktopApi,
 	type TechFeedItem,
@@ -25,8 +24,6 @@ import {
 import { useAgentOS } from "../../../lib/agent-os.ts";
 import { draftStore } from "../../../lib/draft-store";
 import { activeTools, goalPercent, projectGoals, workspaceFacts } from "./now-model";
-import { WorldStateCard } from "./world-state-card.tsx";
-import { HomeDigestCard } from "./home-digest-card.tsx";
 import "./now-workbench.css";
 
 // Separate from per-chat drafts, including when navigation unmounts Today mid-send.
@@ -212,40 +209,6 @@ export function NowSurface({
 
 	useEffect(() => {
 		void loadTechFeed(false);
-	}, []);
-	const [digest, setDigest] = useState<HomeDigest | null>(null);
-	const [digestLoading, setDigestLoading] = useState(false);
-	const [digestError, setDigestError] = useState<string>();
-	const loadDigest = async (forceRefresh = false) => {
-		setDigestLoading(true);
-		setDigestError(undefined);
-		try {
-			setDigest(await desktopApi.getHomeDigest({ forceRefresh }));
-		} catch (error) {
-			setDigestError(error instanceof Error ? error.message : String(error));
-		} finally {
-			setDigestLoading(false);
-		}
-	};
-	// The daemon watches the same perception loop as the world model: it pushes a fresh
-	// digest whenever a world observation lands and the snapshot went stale.
-	useEffect(() => {
-		void loadDigest(false).finally(() => void desktopApi.watchHomeDigest().catch(() => undefined));
-		// Push events are best-effort; a slow poll keeps the card honest if one is dropped.
-		const poll = setInterval(() => void loadDigest(false), 60_000);
-		const unlisten = desktopApi.onConversationEvent(({ event }) => {
-			if (!event || typeof event !== "object") return;
-			const payload = event as { type?: string; digest?: HomeDigest };
-			if (payload.type === "home_digest" && payload.digest) {
-				setDigest(payload.digest);
-				setDigestError(undefined);
-			}
-		});
-		return () => {
-			clearInterval(poll);
-			unlisten();
-			void desktopApi.unwatchHomeDigest().catch(() => undefined);
-		};
 	}, []);
 
 
@@ -650,6 +613,66 @@ export function NowSurface({
 						</div>
 					)}
 
+					{/* Conditional Full-Width Approvals Banner (keeps Bento rows aligned) */}
+					{openCards.length > 0 && (
+						<section className="now-card now-proposals-card" aria-labelledby="now-focus-title">
+							<div className="now-card-head">
+								<h2 id="now-focus-title">
+									<Target size={14} />
+									待你拍板
+									<span className="now-count is-accent">{openCards.length}</span>
+								</h2>
+								<button
+									type="button"
+									className="now-link"
+									onClick={() => onNavigate("activity")}
+								>
+									全部动态 <ArrowRight size={12} />
+								</button>
+							</div>
+							<ul className="now-checklist">
+								{groupedCards.slice(0, 4).map((group) => (
+									<li key={group.key} title={group.summary}>
+										<span className="now-check-label">
+											<span className="now-check-title">
+												{group.title}
+												{group.cards.length > 1 && <span className="now-check-count">×{group.cards.length}</span>}
+											</span>
+											{group.summary && (
+												<span className="now-check-meta">{group.summary}</span>
+											)}
+										</span>
+										<div className="now-check-actions">
+											<button
+												type="button"
+												className="now-approve"
+												disabled={Boolean(busyCardId)}
+												onClick={() => void handleExecuteCards(group.key, group.cards)}
+											>
+												{busyCardId === group.key ? <Circle size={12} /> : <Check size={12} />}
+												<span>
+													{busyCardId === group.key
+														? "处理中…"
+														: group.cards.length > 1
+															? `批准执行 ×${group.cards.length}`
+															: "批准执行"}
+												</span>
+											</button>
+											<button
+												type="button"
+												className="now-dismiss-text"
+												disabled={Boolean(busyCardId)}
+												onClick={() => void handleDismissCards(group.key, group.cards)}
+											>
+												忽略
+											</button>
+										</div>
+									</li>
+								))}
+							</ul>
+						</section>
+					)}
+
 					<section className="now-card now-intel-section" aria-labelledby="now-intel-title">
 						<div className="now-card-head now-intel-head">
 							<h2 id="now-intel-title">
@@ -729,275 +752,7 @@ export function NowSurface({
 						)}
 					</section>
 
-					{/* Conditional Full-Width Approvals Banner (keeps Bento rows aligned) */}
-					{openCards.length > 0 && (
-						<section className="now-card now-proposals-card" aria-labelledby="now-focus-title">
-							<div className="now-card-head">
-								<h2 id="now-focus-title">
-									<Target size={14} />
-									待你拍板
-									<span className="now-count is-accent">{openCards.length}</span>
-								</h2>
-								<button
-									type="button"
-									className="now-link"
-									onClick={() => onNavigate("activity")}
-								>
-									全部动态 <ArrowRight size={12} />
-								</button>
-							</div>
-							<ul className="now-checklist">
-								{groupedCards.slice(0, 4).map((group) => (
-									<li key={group.key} title={group.summary}>
-										<span className="now-check-label">
-											<span className="now-check-title">
-												{group.title}
-												{group.cards.length > 1 && <span className="now-check-count">×{group.cards.length}</span>}
-											</span>
-											{group.summary && (
-												<span className="now-check-meta">{group.summary}</span>
-											)}
-										</span>
-										<div className="now-check-actions">
-											<button
-												type="button"
-												className="now-approve"
-												disabled={Boolean(busyCardId)}
-												onClick={() => void handleExecuteCards(group.key, group.cards)}
-											>
-												{busyCardId === group.key ? <Circle size={12} /> : <Check size={12} />}
-												<span>
-													{busyCardId === group.key
-														? "处理中…"
-														: group.cards.length > 1
-															? `批准执行 ×${group.cards.length}`
-															: "批准执行"}
-												</span>
-											</button>
-											<button
-												type="button"
-												className="now-dismiss-text"
-												disabled={Boolean(busyCardId)}
-												onClick={() => void handleDismissCards(group.key, group.cards)}
-											>
-												忽略
-											</button>
-										</div>
-									</li>
-								))}
-							</ul>
-						</section>
-					)}
 
-					{/* Locked Equal-Height 2-Column Row */}
-					<div className="now-grid">
-						<section className="now-card now-equal-card" aria-labelledby="now-progress-title">
-							<div className="now-card-head">
-								<h2 id="now-progress-title">
-									<Activity size={14} />
-									正在进行
-									{inProgressCount > 0 && (
-										<span className="now-count">{inProgressCount}</span>
-									)}
-								</h2>
-								<button
-									type="button"
-									className="now-link"
-									onClick={() => onNavigate("goals")}
-								>
-									全部目标 <ArrowRight size={12} />
-								</button>
-							</div>
-
-							<div className="now-card-body">
-								{liveTools.length > 0 && (
-									<div className="now-tool-list">
-										{liveTools.map((tool) => (
-											<span key={tool.toolCallId}>
-												<Zap size={11} />
-												{tool.toolName} · {tool.status === "updating" ? "更新中" : "执行中"}
-											</span>
-										))}
-									</div>
-								)}
-
-								{liveRuns.slice(0, 3).map((run) => (
-									<div key={run.id} className="now-row">
-										<span className="now-row-dot is-live" aria-hidden="true" />
-										<div className="now-row-text">
-											<strong>任务 {run.taskId}</strong>
-											<span>
-												{run.status === "queued"
-													? "排队中 · 尚未开始"
-													: `执行中 · 已运行 ${elapsed(run.startedAt) || "—"}`}
-												{" · "}
-												{run.trigger === "scheduled" ? "定时触发" : "手动触发"}
-											</span>
-										</div>
-									</div>
-								))}
-
-								{goals.slice(0, 5).map((goal) => {
-									const percent = goalPercent(goal.progress);
-									return (
-										<button
-											key={goal.id}
-											type="button"
-											className="now-row is-button"
-											onClick={() => onNavigate("goals")}
-										>
-											<span className="now-row-dot" aria-hidden="true" />
-											<span className="now-row-text">
-												<strong>{goal.title}</strong>
-												<span>{goal.successCriteria?.[0] ?? "进行中的目标"}</span>
-											</span>
-											<span className="now-row-progress">
-												<span
-													className="now-meter"
-													role="progressbar"
-													aria-label={goal.title}
-													aria-valuenow={percent ?? 0}
-													aria-valuemin={0}
-													aria-valuemax={100}
-												>
-													<span style={{ width: `${percent ?? 0}%` }} />
-												</span>
-												<em>{percent === undefined ? "—" : `${percent}%`}</em>
-											</span>
-										</button>
-									);
-								})}
-
-								{isStreaming && !liveTools.length && !liveRuns.length && (
-									<p className="now-empty">正在组织回复…</p>
-								)}
-								{!liveRuns.length && !goals.length && !isStreaming && (
-									<div className="now-empty-centered is-compact">
-										<span className="now-empty-icon"><Target size={18} /></span>
-										<p className="now-empty">
-											{loading ? "正在读取…" : "今天还没有进行中的目标。"}
-										</p>
-										{!loading && (
-											<div className="now-empty-actions">
-												<button type="button" className="now-link" onClick={() => onNavigate("goals")}>
-													添加目标 <ArrowRight size={12} />
-												</button>
-												<button type="button" className="now-link" onClick={() => onNavigate("chat")}>
-													开始会话 <ArrowRight size={12} />
-												</button>
-											</div>
-										)}
-									</div>
-								)}
-							</div>
-						</section>
-
-						<section className="now-card now-equal-card now-context-card" aria-labelledby="now-workspace-title">
-							<div className="now-card-head">
-								<h2 id="now-workspace-title">
-									<Folder size={14} />
-									项目与动态
-								</h2>
-								<button
-									type="button"
-									className="now-link"
-									onClick={() => onNavigate("projects")}
-								>
-									全部项目 <ArrowRight size={12} />
-								</button>
-							</div>
-
-							<div className="now-card-body now-rail-body">
-								{workspace && knownWorkspaceFacts.length > 0 && (
-									<div className="now-rail-block" aria-label="我知道的工作区状态">
-										<div className="now-rail-label">我知道</div>
-										<div className="now-facts-inline">
-											{knownWorkspaceFacts.map((fact) => (
-												<span key={fact.label} className="now-fact-pill">
-													<em>{fact.label}</em>
-													{fact.value}
-												</span>
-											))}
-										</div>
-									</div>
-								)}
-								{workspace && !knownWorkspaceFacts.length && workspaceWorldLoading && !workspaceWorldState && (
-									<p className="now-empty">正在读取工作区状态…</p>
-								)}
-								{workspace && workspaceWorldError && (
-									<p className="now-empty">工作区状态暂不可用</p>
-								)}
-
-								{projects.length > 0 && (
-									<div className="now-rail-block">
-										<div className="now-rail-label">近期项目</div>
-										<div className="now-rail-list">
-											{projects.map((project) => (
-												<button
-													key={project.cwd}
-													type="button"
-													className="now-rail-row"
-													onClick={() => onNavigate("projects")}
-													title={project.cwd}
-												>
-													<Folder size={12} className="now-row-icon-muted" />
-													<strong className="now-rail-name">{project.name}</strong>
-													<span className="now-rail-meta">
-														{project.sessions} 会话
-													</span>
-												</button>
-											))}
-										</div>
-									</div>
-								)}
-
-								{activity.length > 0 && (
-									<div className="now-rail-block">
-										<div className="now-rail-label-row">
-											<span className="now-rail-label">近期动态</span>
-											<button
-												type="button"
-												className="now-link"
-												onClick={() => onNavigate("activity")}
-											>
-												全部
-											</button>
-										</div>
-										<ul className="now-timeline">
-											{activity.slice(0, 3).map((item) => (
-												<li key={item.id} title={item.detail}>
-													<Clock3 size={11} />
-													<span className="now-timeline-label">{item.label}</span>
-													<time>{item.time || "—"}</time>
-												</li>
-											))}
-										</ul>
-									</div>
-								)}
-
-								{!projects.length && !activity.length && !knownWorkspaceFacts.length && (
-									<div className="now-empty-centered">
-										<p className="now-empty">
-											{loading ? "正在读取…" : "最近还没有项目或活动记录。"}
-										</p>
-									</div>
-								)}
-							</div>
-						</section>
-					</div>
-
-					{/* Full-Width Live World Model State Strip */}
-					<WorldStateCard onFillPrompt={fillPrompt} />
-
-					{/* Full-Width 2-Column Editorial Tech Feed Row */}
-					<HomeDigestCard
-						digest={digest}
-						loading={digestLoading}
-						error={digestError}
-						onRefresh={() => void loadDigest(true)}
-						onOpenUrl={openUrl}
-						onComposePrompt={fillPrompt}
-					/>
 
 				</div>
 			</div>
