@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { assertNodeWritesEnabled, databasePath } from "./paths.js";
 import { getTechFeed, type TechFeedItem } from "./tech-feed-ops.js";
+import { getMailDigest, type HomeDigestItem } from "./home-digest.js";
 
 const STATE_KEY = "intel:push:state";
 const STREAM_KEY = "intel:stream";
@@ -18,6 +19,7 @@ export type IntelStreamMessage = {
 
 type IntelPushState = {
 	lastDigestDate?: string;
+	lastMailDate?: string;
 	lastPushAt?: string;
 	sentIds: string[];
 	breaking?: { date: string; count: number };
@@ -68,6 +70,7 @@ function readState(): IntelPushState {
 	const parsed = readJson<Partial<IntelPushState>>(STATE_KEY, {});
 	return {
 		lastDigestDate: typeof parsed.lastDigestDate === "string" ? parsed.lastDigestDate : undefined,
+		lastMailDate: typeof parsed.lastMailDate === "string" ? parsed.lastMailDate : undefined,
 		lastPushAt: typeof parsed.lastPushAt === "string" ? parsed.lastPushAt : undefined,
 		sentIds: Array.isArray(parsed.sentIds) ? parsed.sentIds.filter((id): id is string => typeof id === "string") : [],
 		breaking: parsed.breaking && typeof parsed.breaking === "object" ? parsed.breaking as { date: string; count: number } : undefined,
@@ -152,6 +155,29 @@ function renderMessage(kind: "digest" | "hourly" | "breaking", items: TechFeedIt
 	return `${greeting(now)}，${dateLabel}，${intro}：\n\n${items.map(renderItem).join("\n\n")}\n\n_来自「今日情报」· 提炼自你的记忆与项目_`;
 }
 
+function renderMailSection(items: HomeDigestItem[], errors: Record<string, string>): string {
+	if (!items.length) {
+		const reason = Object.values(errors)[0];
+		return reason ? `**今日邮箱**\n邮箱暂不可用：${reason}` : "";
+	}
+	const groups = new Map<string, HomeDigestItem[]>();
+	for (const item of items) {
+		const list = groups.get(item.source) ?? [];
+		list.push(item);
+		groups.set(item.source, list);
+	}
+	const sections: string[] = [];
+	for (const [source, entries] of groups) {
+		const unread = entries.filter((item) => item.unread).length;
+		const lines = entries.slice(0, 3).map((item) => {
+			const from = item.from ? `${item.from} · ` : "";
+			return `- ${item.title} — ${from}${relativeTime(item.at ?? "")}`;
+		});
+		sections.push(`**${source}** · ${unread} 封未读\n${lines.join("\n")}`);
+	}
+	return `**今日邮箱**\n${sections.join("\n\n")}`;
+}
+
 /**
  * Push a digest or one high-signal item into Today's message stream.
  *
@@ -188,15 +214,24 @@ export async function pushIntel(options: { force?: boolean; kind?: "digest" | "h
 		: kind === "hourly"
 			? relevant.slice(0, 4)
 			: (relevant.length ? relevant : ranked).slice(0, 5);
-	if (!picked.length) return null;
 
-	const text = renderMessage(kind, picked, now);
+	// A daily mailbox brief rides along with the first push after 08:00. The mail MCP is
+	// slow (IMAP), so this is once per day, not on every hourly update.
+	const includeMail = kind !== "breaking" && state.lastMailDate !== today;
+	const mail = includeMail ? await getMailDigest().catch(() => ({ items: [] as HomeDigestItem[], errors: {} as Record<string, string> })) : { items: [], errors: {} };
+	const mailSection = includeMail ? renderMailSection(mail.items, mail.errors) : "";
+	if (!picked.length && !mailSection) return null;
+
+	const parts = [picked.length ? renderMessage(kind, picked, now) : ""];
+	if (mailSection) parts.push(mailSection);
+	const text = parts.filter(Boolean).join("\n\n---\n\n");
 	const messageId = randomUUID();
 	appendStreamMessage({ id: messageId, role: "assistant", content: text, createdAt: now.toISOString(), kind });
 
 	writeJson(STATE_KEY, {
 		...state,
 		lastDigestDate: kind === "digest" ? today : state.lastDigestDate,
+		lastMailDate: includeMail ? today : state.lastMailDate,
 		lastPushAt: now.toISOString(),
 		sentIds: [...state.sentIds, ...picked.map((item) => item.id)].slice(-MAX_SENT_IDS),
 		breaking: kind === "breaking" ? { date: today, count: (state.breaking?.date === today ? state.breaking.count : 0) + 1 } : state.breaking,

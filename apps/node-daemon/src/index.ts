@@ -648,10 +648,16 @@ async function runTaskWorker(task: Record<string, unknown>, runId: string, contr
 function notifyIntelPush(result: IntelPushResult | null): void {
 	if (!result) return;
 	const first = result.items[0];
-	const title = result.kind === "breaking" ? "Aether 情报 · 值得一看" : `Aether 情报 · ${result.items.length} 条`;
+	const title = result.kind === "breaking"
+		? "Aether 情报 · 值得一看"
+		: result.items.length
+			? `Aether 情报 · ${result.items.length} 条`
+			: "Aether 情报 · 今日邮箱";
 	const body = result.kind === "breaking"
 		? first?.title ?? "有一条新的相关资讯"
-		: result.items.slice(0, 3).map((item) => item.title).join("；");
+		: result.items.length
+			? result.items.slice(0, 3).map((item) => item.title).join("；")
+			: "邮箱摘要已更新，打开今日查看";
 	emitGlobalEvent({ type: "desktop_notification", title, body, view: "today" });
 	logDaemonEvent("info", `[intel-push] ${result.kind} message=${result.messageId} items=${result.items.length}`);
 }

@@ -53,6 +53,18 @@ test("parseMailListResponse maps the stdio mail payload and marks unseen mail", 
 	assert.equal(items[1].unread, false);
 });
 
+test("parseMailListResponse accepts the current MCP mail_list id/unread shape", () => {
+	const text = JSON.stringify([
+		{ id: 9962, subject: "Thank you for the year!", from: "Windows Insider Program <x@example.com>", date: "2026-12-23T18:00:03.000Z", unread: true },
+		{ id: 9961, subject: "Already read", from: "Ops <ops@example.com>", date: "2026-12-23T15:00:00.000Z", unread: false },
+	]);
+	const items = digest.parseMailListResponse(text, "QQ 邮箱");
+	assert.equal(items.length, 2);
+	assert.equal(items[0].id, "mail:QQ 邮箱:9962");
+	assert.equal(items[0].unread, true);
+	assert.equal(items[1].unread, false);
+});
+
 test("parseGithubNotifications maps REST notifications with unread defaulting to true", () => {
 	const items = digest.parseGithubNotifications([
 		{
