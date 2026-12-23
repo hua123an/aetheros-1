@@ -4,7 +4,7 @@ export type InstanceStatus = "starting" | "online" | "stopping" | "stopped" | "e
 export type AgentMode = "work" | "code" | "personal";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
-export type TaskSchedule = { kind: "once"; runAt: string; action?: "notify" } | { kind: "cron"; expression: string; timezone?: string; action?: "notify" };
+export type TaskSchedule = { kind: "once"; runAt: string; timezone?: string; action?: "notify" | "command"; command?: string } | { kind: "cron"; expression: string; timezone?: string; action?: "notify" | "command"; command?: string };
 
 export interface TaskStepDefinition {
 	id: string;

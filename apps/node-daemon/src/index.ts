@@ -39,6 +39,7 @@ import { loadAetherPiModelConfig, parseModelReference } from "./agent/model-conf
 import { configureVisionFallback, deleteModelProvider, getAppSettings, getProviderModelConfig, getUserProfile, getVisionFallback, saveModelProvider, saveUserProfile, setConversationModel, setConversationThinkingLevel, updateAppSettings } from "./conversation-config.js";
 import { applyDiffHunks as applyWorkspaceDiffHunks, defaultChatWorkspacePath, defaultWorkspacePath, getGitStatus, getRepositoryMap, getSymbolReferences, getWorkspaceSummary, gitOperation, indexWorkspaceCode, readWorkspaceFile, searchCodeSymbols, searchWorkspaceCode } from "./workspace.js";
 import { advanceTaskSchedule, cancelTaskRun, claimTaskResume, claimTaskRun, createStepRun, listQueuedTaskRuns, createTask as createStoredTask, deleteTask as deleteStoredTask, finishStepRun, finishTaskRun, getTask as getStoredTask, getTaskRunResourceBudget, getTaskStepCheckpointLineage, listDueTasks, listStepRuns, listTaskRunTraceEvents, listTasks as listStoredTasks, readRunLog, recordTaskRunCpuMillis, recordTaskRunMemorySample, recordTaskRunTraceEvent, recordTaskRunUsage, recoverInterruptedTaskRuns, resolveTaskStepReview, setTaskPaused as setStoredTaskPaused } from "./task-ops.js";
+import { runTaskShellCommand } from "./task-command.js";
 import { DEFAULT_PI_RUN_BUDGET } from "./agent/run-governance.js";
 import { restoreMemoryRevision, memoryGovernanceRecords, configureMemoryAccess, memoryRevisionHistory, deleteMemoryEntry, deleteMemorySkill, getMemoryHub, listArchivedMemory, maintainMemory, pruneLowQualitySynthesizedSkills, pruneStaleRolloutSummaries, readMemoryHandbook, recordConversationMemory, restoreArchivedMemory, saveMemoryHandbook, triggerMemoryConsolidation, writeMemoryEntry } from "./memory-ops.js";
 import { backfillMemoryVectors, disposeSemanticEncoder, getSemanticMemoryStatus, wasSemanticEncoderLoaded } from "./semantic-memory.js";
@@ -499,10 +500,34 @@ async function runTaskWorker(task: Record<string, unknown>, runId: string, contr
 	recordTaskTrace(runId, "", { type: "task_run_started" });
 	try {
 		const prompt = typeof task.prompt === "string" ? task.prompt.trim() : "";
-		if ((task.schedule as { action?: string })?.action === "notify") {
+		const schedule = task.schedule as { action?: unknown; command?: unknown; kind?: unknown } | undefined;
+		if (schedule?.action === "notify") {
 			finishTaskRun(runId, { status: "succeeded", result: prompt, exitCode: 0 });
 			recordTaskTrace(runId, "", { type: "task_run_succeeded" });
 			emitSessionEvent(runId, { type: "desktop_notification", title: String(task.title), message: prompt, taskId: task.id });
+			return;
+		}
+		if (schedule?.action === "command") {
+			const command = typeof schedule.command === "string" ? schedule.command.trim() : "";
+			if (!command) throw new Error("Command task has no command");
+			const resources = getTaskRunResourceBudget(runId);
+			const result = await runTaskShellCommand({
+				command,
+				cwd,
+				stdoutPath,
+				stderrPath,
+				signal: controller.signal,
+				timeoutMs: Math.max(1_000, resources.maxDurationMs - resources.elapsedMs),
+			});
+			if (result.exitCode === 0) {
+				finishTaskRun(runId, { status: "succeeded", result: result.output, exitCode: 0 });
+				recordTaskTrace(runId, "", { type: "task_run_succeeded" });
+				emitSessionEvent(runId, { type: "desktop_notification", title: "任务完成", message: `${String(task.title)}${result.output ? `\n${result.output.slice(-200)}` : ""}`, taskId: task.id });
+			} else {
+				finishTaskRun(runId, { status: "failed", error: `Command exited with code ${result.exitCode}`, result: result.output, exitCode: result.exitCode });
+				recordTaskTrace(runId, "", { type: "task_run_failed" });
+				emitSessionEvent(runId, { type: "desktop_notification", title: "任务执行失败", message: `${String(task.title)}\n退出码 ${result.exitCode}`, taskId: task.id });
+			}
 			return;
 		}
 		const steps = orderTaskSteps(task.steps);
