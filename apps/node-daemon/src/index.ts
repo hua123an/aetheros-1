@@ -62,6 +62,7 @@ import {
 } from "./capability-ops.js";
 import { getTodayBriefing } from "./proactive-ops.js";
 import { getTechFeed } from "./tech-feed-ops.js";
+import { pushIntel, runIntelPushCycle, type IntelPushResult } from "./intel-push.js";
 import { getHomeDigest, watchHomeDigest } from "./home-digest.js";
 import { runEvolutionScan, runEvolutionRegressionScan } from "./evolution-ops.js";
 import { executeEvolutionProposal } from "./evolution-execution.js";
@@ -223,6 +224,7 @@ async function runTrackedCompaction<T>(sessionId: string, op: () => Promise<T>):
 
 let taskSchedulerBusy = false;
 let taskSchedulerTimer: NodeJS.Timeout | undefined;
+let intelPushTimer: NodeJS.Timeout | undefined;
 
 type TaskStepDefinition = { id: string; title: string; prompt: string; dependsOn: string[] };
 
@@ -641,6 +643,17 @@ async function runTaskWorker(task: Record<string, unknown>, runId: string, contr
 		try { advanceTaskSchedule(String(task.id ?? "")); }
 		catch (error) { console.error(`[task-scheduler] could not advance ${String(task.id ?? "")}: ${error instanceof Error ? error.message : String(error)}`); }
 	}
+}
+
+function notifyIntelPush(result: IntelPushResult | null): void {
+	if (!result) return;
+	const first = result.items[0];
+	const title = result.kind === "breaking" ? "Aether 情报 · 值得一看" : `Aether 情报 · ${result.items.length} 条`;
+	const body = result.kind === "breaking"
+		? first?.title ?? "有一条新的相关资讯"
+		: result.items.slice(0, 3).map((item) => item.title).join("；");
+	emitGlobalEvent({ type: "desktop_notification", title, body, sessionId: result.sessionId });
+	logDaemonEvent("info", `[intel-push] ${result.kind} session=${result.sessionId} items=${result.items.length}`);
 }
 
 async function dispatchDueTasks(): Promise<void> {
@@ -1730,6 +1743,13 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					case "get_video":
 						respond(socket, id, await getVideo(op));
 						break;
+					case "intel_push_now": {
+						const kind = op.kind === "breaking" ? "breaking" : "digest";
+						const result = await pushIntel({ force: true, kind });
+						notifyIntelPush(result);
+						respond(socket, id, { pushed: Boolean(result), sessionId: result?.sessionId, items: result?.items?.length ?? 0 });
+						break;
+					}
 					case "get_tech_feed":
 						respond(socket, id, await getTechFeed({
 							topic: op.topic === "ai-agent" || op.topic === "ai" || op.topic === "tech" || op.topic === "all" ? op.topic : undefined,
@@ -3432,6 +3452,12 @@ async function main(): Promise<void> {
 			// Warm the Today intel cache in the background so the first page open does not
 			// wait on ten lab feeds and GitHub.
 			void getTechFeed().catch(() => undefined);
+			// Act like an assistant: put the curated brief into the sidebar conversation
+			// instead of waiting for someone to open a feed page.
+			setTimeout(() => { void runIntelPushCycle().then(notifyIntelPush).catch(() => undefined); }, 4_000).unref();
+			intelPushTimer = setInterval(() => {
+				void runIntelPushCycle().then(notifyIntelPush).catch(() => undefined);
+			}, 10 * 60_000);
 			taskSchedulerTimer = setInterval(() => void dispatchDueTasks(), 10_000);
 		}).catch((error: unknown) => {
 			console.error(`Could not secure daemon socket: ${String(error)}`);
@@ -3474,6 +3500,7 @@ function beginShutdown(): void {
 	shuttingDown = true;
 	logDaemonEvent("info", `shutdown requested pid=${process.pid} turns=${activeTurns.size} dispatches=${activeDispatches.size}`);
 	if (taskSchedulerTimer) clearInterval(taskSchedulerTimer);
+	if (intelPushTimer) clearInterval(intelPushTimer);
 	for (const turn of activeTurns.values()) turn.controller.abort(new Error("Daemon shutting down"));
 	for (const dispatch of activeDispatches.values()) dispatch.abort(new Error("Daemon shutting down"));
 	server.close(() => void stopLanServer().finally(() => { closeConversationTraceDatabase(); removeSocketAndExit(0); }));

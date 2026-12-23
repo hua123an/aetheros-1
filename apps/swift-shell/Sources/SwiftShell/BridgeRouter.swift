@@ -25,6 +25,23 @@ final class BridgeRouter: @unchecked Sendable {
         booted = true
         ConversationStreams.shared.onEvent = { [weak self] channel, payload in
             self?.push(channel: channel, payload: payload)
+            // Daemon-side proactive events (intel pushes, kernel guards, task results) are
+            // global frames; mirror them as real macOS notifications so the app does not have
+            // to be in the foreground to act like an assistant.
+            guard channel == "aether:conversation-event",
+                  let event = payload["event"],
+                  event["type"]?.stringValue == "desktop_notification",
+                  let title = event["title"]?.stringValue
+            else { return }
+            let body = event["body"]?.stringValue ?? event["message"]?.stringValue ?? ""
+            guard !body.isEmpty else { return }
+            let sessionId = event["sessionId"]?.stringValue
+            Notifications.shared.show(title: title, body: body) { [weak self] in
+                Notifications.shared.focusMainWindow()
+                if let sessionId {
+                    self?.push(channel: "aether:select-conversation", payload: .string(sessionId))
+                }
+            }
         }
         // `daemonReady` in Electron main; reuse a reachable daemon or start the bundled kernel.
         let ready = await DaemonSupervisor.shared.ensureRunning()

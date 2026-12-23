@@ -3,6 +3,8 @@ import { getUserProfile } from "./conversation-config.js";
 import { readMemoryHandbook } from "./memory-ops.js";
 import { instancesPath } from "./paths.js";
 import { listPersonalMemories } from "./storage.js";
+import { readAgentHistory } from "./journal.js";
+import { listSessions } from "./sessions.js";
 
 /**
  * Topics we can recognise in the user's own memory, profile, and active projects.
@@ -87,6 +89,33 @@ function collectMatches(text: string, aliases: string[]): number {
 	return count;
 }
 
+function messageText(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.flatMap((block) => block && typeof block === "object" && (block as { type?: unknown }).type === "text" && typeof (block as { text?: unknown }).text === "string"
+			? [(block as { text: string }).text]
+			: [])
+		.join("\n");
+}
+
+/** Replies in the push conversation are the user's latest steering signal. */
+async function readPushConversationFeedback(): Promise<string> {
+	try {
+		const session = (await listSessions()).find((item) => item.name === "情报推送" && !item.ephemeral);
+		if (!session) return "";
+		const history = await readAgentHistory(session.sessionId);
+		return history
+			.filter((message) => message.role === "user")
+			.slice(-20)
+			.map((message) => messageText(message.content))
+			.filter(Boolean)
+			.join("\n");
+	} catch {
+		return "";
+	}
+}
+
 async function readProjectNames(): Promise<string> {
 	try {
 		const raw = await readFile(instancesPath, "utf8");
@@ -146,11 +175,12 @@ export async function buildIntelInterestProfile(): Promise<IntelInterestProfile>
 			return { memories: [] };
 		}
 	};
-	const [profile, memories, handbook, projects] = await Promise.all([
+	const [profile, memories, handbook, projects, pushFeedback] = await Promise.all([
 		getUserProfile().catch(() => ({})),
 		readMemories(),
 		Promise.resolve(readMemoryHandbook()).catch(() => ""),
 		readProjectNames(),
+		readPushConversationFeedback(),
 	]);
 
 	const profileText = Object.entries(profile)
@@ -172,6 +202,9 @@ export async function buildIntelInterestProfile(): Promise<IntelInterestProfile>
 		});
 	}
 	sources.push({ text: handbook, multiplier: 0.6 }, { text: projects, multiplier: 1.2 });
+	// The user can simply reply in the push conversation ("多推 Rust", "关注本地模型")
+	// and that message becomes a strong, immediate interest signal.
+	sources.push({ text: pushFeedback, multiplier: 2.5 });
 	return { interests: deriveIntelInterests(sources) };
 }
 
