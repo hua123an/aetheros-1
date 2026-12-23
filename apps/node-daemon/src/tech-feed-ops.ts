@@ -1,5 +1,6 @@
 import { fetch as networkFetch, ProxyAgent } from "undici";
 import { getAppSettings } from "./conversation-config.js";
+import { buildIntelInterestProfile, scoreIntelItem, type IntelInterestProfile } from "./intel-personalization.js";
 import { systemProxy } from "./network-proxy.js";
 
 export type TechFeedCategory = "ai-agent" | "ai" | "tech";
@@ -21,6 +22,10 @@ export interface TechFeedItem {
 	summary?: string;
 	stars?: number;
 	language?: string;
+	/** Memory-derived match strength; 0 when the user's notes do not mention the item. */
+	relevance?: number;
+	/** Human-readable interest labels that matched this item. */
+	matchReasons?: string[];
 }
 
 export interface TechFeedResponse {
@@ -29,6 +34,7 @@ export interface TechFeedResponse {
 	sources: string[];
 	partialError?: string;
 	unavailable?: string[];
+	interests?: Array<{ id: string; label: string; weight: number }>;
 }
 
 export interface TechFeedOptions {
@@ -39,6 +45,9 @@ export interface TechFeedOptions {
 	fetchJson?: (url: string) => Promise<unknown>;
 	/** Test-only override for RSS/Atom requests; without it textual sources are skipped. */
 	fetchText?: (url: string) => Promise<string>;
+	/** Disable memory ranking, or inject a deterministic profile in tests. */
+	personalize?: boolean;
+	interestProfile?: IntelInterestProfile;
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -385,12 +394,25 @@ export async function getTechFeed(options: TechFeedOptions = {}): Promise<TechFe
 
 	merged.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
 
+	const usePersonalization = options.personalize ?? !(options.fetchJson || options.fetchText);
+	const interestProfile = usePersonalization
+		? options.interestProfile ?? await buildIntelInterestProfile().catch(() => undefined)
+		: options.interestProfile;
+	if (interestProfile) {
+		for (const item of merged) {
+			const scored = scoreIntelItem(item, interestProfile);
+			item.relevance = scored.relevance;
+			item.matchReasons = scored.reasons;
+		}
+	}
+
 	const fullResponse: TechFeedResponse = {
 		items: merged,
 		fetchedAt: new Date().toISOString(),
 		sources: succeededSources,
 		...(errors.length > 0 ? { partialError: errors.join("; ") } : {}),
 		...(failedSources.length > 0 ? { unavailable: failedSources } : {}),
+		...(interestProfile ? { interests: interestProfile.interests.map(({ id, label, weight }) => ({ id, label, weight })) } : {}),
 	};
 
 	if (!options.fetchJson) {

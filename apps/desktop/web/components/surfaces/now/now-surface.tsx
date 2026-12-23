@@ -34,10 +34,11 @@ const TODAY_DRAFT_KEY = "__today_draft__";
 
 const WEEKDAYS = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"] as const;
 
-type IntelTab = "all" | "company" | "repo" | "paper" | "community";
+type IntelTab = "all" | "for-you" | "company" | "repo" | "paper" | "community";
 
 const INTEL_TABS: Array<{ id: IntelTab; label: string }> = [
 	{ id: "all", label: "全部" },
+	{ id: "for-you", label: "为你推荐" },
 	{ id: "company", label: "公司动态" },
 	{ id: "repo", label: "Agent 项目" },
 	{ id: "paper", label: "论文" },
@@ -174,6 +175,7 @@ export function NowSurface({
 	const [feedError, setFeedError] = useState<string>();
 	const [feedUpdatedAt, setFeedUpdatedAt] = useState<string>();
 	const [feedUnavailable, setFeedUnavailable] = useState<string[]>([]);
+	const [feedInterests, setFeedInterests] = useState<Array<{ id: string; label: string; weight: number }>>([]);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -200,6 +202,7 @@ export function NowSurface({
 			setFeedItems(Array.isArray(res?.items) ? res.items : []);
 			setFeedUpdatedAt(res?.fetchedAt);
 			setFeedUnavailable(Array.isArray(res?.unavailable) ? res.unavailable : []);
+			setFeedInterests(Array.isArray(res?.interests) ? res.interests : []);
 		} catch (error) {
 			setFeedError(error instanceof Error ? error.message : String(error));
 		} finally {
@@ -415,17 +418,25 @@ export function NowSurface({
 		return `${Math.round(seconds / 86_400)} 天`;
 	};
 
-	const companyNews = feedItems.filter((item) => item.kind === "news" && Boolean(item.company));
+	const rankIntel = (items: TechFeedItem[]): TechFeedItem[] => [...items].sort((a, b) =>
+		((b.relevance ?? 0) - (a.relevance ?? 0))
+		|| (new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()));
+	const companyNews = rankIntel(feedItems.filter((item) => item.kind === "news" && Boolean(item.company)));
 	const labNews = companyNews.filter((item) => item.company !== "TechCrunch");
 	const industryNews = companyNews.filter((item) => item.company === "TechCrunch");
-	const communityNews = feedItems.filter((item) => item.kind === "news" && !item.company);
-	const repoNews = feedItems.filter((item) => item.kind === "repo");
-	const paperNews = feedItems.filter((item) => item.kind === "paper");
-	const intelItemsForTab = (tab: IntelTab): TechFeedItem[] => tab === "company" ? companyNews
-		: tab === "repo" ? repoNews
-			: tab === "paper" ? paperNews
-				: tab === "community" ? communityNews
-					: feedItems;
+	const communityNews = rankIntel(feedItems.filter((item) => item.kind === "news" && !item.company));
+	const repoNews = rankIntel(feedItems.filter((item) => item.kind === "repo"));
+	const paperNews = rankIntel(feedItems.filter((item) => item.kind === "paper"));
+	const forYouNews = rankIntel(feedItems.filter((item) => (item.relevance ?? 0) > 0));
+	const forYouTop = forYouNews.slice(0, 4);
+	const forYouTopIds = new Set(forYouTop.map((item) => item.id));
+	const withoutForYou = (items: TechFeedItem[]): TechFeedItem[] => items.filter((item) => !forYouTopIds.has(item.id));
+	const intelItemsForTab = (tab: IntelTab): TechFeedItem[] => tab === "for-you" ? forYouNews
+		: tab === "company" ? companyNews
+			: tab === "repo" ? repoNews
+				: tab === "paper" ? paperNews
+					: tab === "community" ? communityNews
+						: rankIntel(feedItems);
 	const formatStars = (stars?: number): string => stars === undefined ? ""
 		: stars >= 10_000 ? `${(stars / 1000).toFixed(1)}k` : String(stars);
 	const renderIntelItem = (item: TechFeedItem) => (
@@ -437,6 +448,7 @@ export function NowSurface({
 				{item.kind === "repo" && item.stars !== undefined && <span>· ★ {formatStars(item.stars)}</span>}
 				{item.kind === "repo" && item.language && <span>· {item.language}</span>}
 				{item.kind === "news" && !item.company && item.score !== undefined && <span>· {item.score} 热度</span>}
+				{item.matchReasons?.[0] && <span className="now-intel-interest">关注 · {item.matchReasons[0]}</span>}
 			</div>
 			<button type="button" className="now-intel-title" onClick={() => openUrl(item.url)} title={item.url}>
 				{item.title}
@@ -677,6 +689,14 @@ export function NowSurface({
 							</div>
 						</div>
 
+						{feedInterests.length > 0 && (
+							<div className="now-intel-interests" aria-label="根据你的记忆推断的关注方向">
+								<span>根据你的记忆：</span>
+								{feedInterests.slice(0, 5).map((interest) => (
+									<span className="now-intel-interest-chip" key={interest.id}>{interest.label}</span>
+								))}
+							</div>
+						)}
 						{feedError && !feedItems.length ? (
 							<div className="now-empty-state">
 								<p className="now-empty">情报暂不可用：{feedError}</p>
@@ -687,11 +707,12 @@ export function NowSurface({
 						) : feedItems.length > 0 ? (
 							intelTab === "all" ? (
 								<div className="now-intel-groups">
-									{renderIntelSection("company", "头部 AI 公司", labNews, "company", 5)}
-									{renderIntelSection("repo", "Agent 项目", repoNews, "repo", 4)}
-									{renderIntelSection("paper", "AI 论文", paperNews, "paper", 4)}
-									{renderIntelSection("industry", "行业动态", industryNews, "company", 4)}
-									{renderIntelSection("community", "社区热榜", communityNews, "community", 4)}
+									{renderIntelSection("for-you", "与你相关", forYouTop, "for-you", 4)}
+									{renderIntelSection("company", "头部 AI 公司", withoutForYou(labNews), "company", 5)}
+									{renderIntelSection("repo", "Agent 项目", withoutForYou(repoNews), "repo", 4)}
+									{renderIntelSection("paper", "AI 论文", withoutForYou(paperNews), "paper", 4)}
+									{renderIntelSection("industry", "行业动态", withoutForYou(industryNews), "company", 4)}
+									{renderIntelSection("community", "社区热榜", withoutForYou(communityNews), "community", 4)}
 								</div>
 							) : (
 								<ul className="now-intel-list now-intel-list-full">

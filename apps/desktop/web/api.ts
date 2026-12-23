@@ -1234,6 +1234,8 @@ export interface TechFeedItem {
 	summary?: string;
 	stars?: number;
 	language?: string;
+	relevance?: number;
+	matchReasons?: string[];
 }
 
 export interface TechFeedResponse {
@@ -1242,6 +1244,7 @@ export interface TechFeedResponse {
 	sources: string[];
 	partialError?: string;
 	unavailable?: string[];
+	interests?: Array<{ id: string; label: string; weight: number }>;
 }
 
 export interface RuntimeUpdateProgress {

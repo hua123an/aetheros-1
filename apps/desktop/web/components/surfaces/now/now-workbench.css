@@ -1591,3 +1591,31 @@
 	font-size: 11px;
 	color: var(--text-faint);
 }
+
+.now-intel-interests {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 5px;
+	padding: 8px 16px 2px;
+	font-size: 11px;
+	color: var(--text-faint);
+}
+
+.now-intel-interest-chip {
+	padding: 1px 7px;
+	border-radius: 999px;
+	background: var(--accent-soft);
+	color: var(--accent);
+	font-size: 10.5px;
+	font-weight: 550;
+}
+
+.now-intel-interest {
+	padding: 0 6px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
+	color: var(--accent);
+	font-size: 10px;
+	font-weight: 550;
+}
