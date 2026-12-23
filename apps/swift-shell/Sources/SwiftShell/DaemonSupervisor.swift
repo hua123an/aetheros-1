@@ -154,6 +154,7 @@ final class DaemonSupervisor: @unchecked Sendable {
 
     private struct KernelProcessInfo {
         let pid: Int32
+        let ppid: Int32
         let elapsedSeconds: Int
         let command: String
     }
@@ -178,7 +179,7 @@ final class DaemonSupervisor: @unchecked Sendable {
     private func listKernelProcesses() -> [KernelProcessInfo] {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-axo", "pid=,etime=,command="]
+        proc.arguments = ["-axo", "pid=,ppid=,etime=,command="]
         let pipe = Pipe()
         proc.standardOutput = pipe
         proc.standardError = Pipe()
@@ -188,9 +189,9 @@ final class DaemonSupervisor: @unchecked Sendable {
         guard let output = String(data: data, encoding: .utf8) else { return [] }
         var result: [KernelProcessInfo] = []
         for line in output.split(separator: "\n") {
-            let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            guard fields.count == 3, let pid = Int32(fields[0]) else { continue }
-            result.append(KernelProcessInfo(pid: pid, elapsedSeconds: parseElapsedSeconds(String(fields[1])), command: String(fields[2])))
+            let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+            guard fields.count == 4, let pid = Int32(fields[0]), let ppid = Int32(fields[1]) else { continue }
+            result.append(KernelProcessInfo(pid: pid, ppid: ppid, elapsedSeconds: parseElapsedSeconds(String(fields[2])), command: String(fields[3])))
         }
         return result
     }
@@ -202,8 +203,24 @@ final class DaemonSupervisor: @unchecked Sendable {
         if let builtIn = Bundle.main.resourceURL?.appendingPathComponent("node-daemon").path {
             roots.append(builtIn + "/dist/")
         }
-        let candidates = listKernelProcesses().filter { info in
-            if let livePid, info.pid == livePid { return false }
+        let processes = listKernelProcesses()
+        // A healthy daemon owns its Pi workers. Killing them while the app is merely
+        // relaunching aborts whatever turn is running, so protect the live daemon and
+        // its whole process subtree; only processes left behind by dead kernels are reaped.
+        var protectedPids = Set<Int32>()
+        if let livePid {
+            protectedPids.insert(livePid)
+            var grew = true
+            while grew {
+                grew = false
+                for info in processes where protectedPids.contains(info.ppid) && !protectedPids.contains(info.pid) {
+                    protectedPids.insert(info.pid)
+                    grew = true
+                }
+            }
+        }
+        let candidates = processes.filter { info in
+            if protectedPids.contains(info.pid) { return false }
             // Never race a kernel that is still starting up.
             guard info.elapsedSeconds >= 15 else { return false }
             guard roots.contains(where: { info.command.contains($0) }) else { return false }
