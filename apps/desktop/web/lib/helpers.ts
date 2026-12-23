@@ -259,10 +259,21 @@ export function formatConversationTime(value?: string): string {
 	return new Intl.DateTimeFormat(undefined, { month: "numeric", day: "numeric" }).format(date);
 }
 
+/** Render a plain daily cron (`M H * * *`, evaluated in UTC by the daemon) in local time. */
+function dailyCronLocalTime(expression: string): string | undefined {
+	const fields = expression.trim().split(/\s+/);
+	if (fields.length !== 5) return undefined;
+	const [minute, hour, dom, month, dow] = fields;
+	if (!/^\d+$/.test(minute!) || !/^\d+$/.test(hour!) || dom !== "*" || month !== "*" || dow !== "*") return undefined;
+	const reference = new Date(Date.UTC(2020, 0, 1, Number(hour), Number(minute)));
+	const localHour = String(reference.getHours()).padStart(2, "0");
+	const localMinute = String(reference.getMinutes()).padStart(2, "0");
+	return `每天 ${localHour}:${localMinute}`;
+}
+
 export function scheduleLabel(task: TaskDefinition): string {
-	return task.schedule.kind === "once"
-		? `单次 · ${formatDate(task.schedule.runAt)}`
-		: `Cron · ${task.schedule.expression}`;
+	if (task.schedule.kind === "once") return `单次 · ${formatDate(task.schedule.runAt)}`;
+	return dailyCronLocalTime(task.schedule.expression) ?? `Cron · ${task.schedule.expression}`;
 }
 
 export type DateGroupKey = "today" | "yesterday" | "week" | "earlier";
