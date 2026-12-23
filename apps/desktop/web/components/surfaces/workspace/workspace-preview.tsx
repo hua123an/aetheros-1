@@ -788,6 +788,7 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 	const [subagentTasks, setSubagentTasks] = useState<SubagentTask[]>([]);
 	type PlanStep = { title: string; status: "pending" | "in_progress" | "completed" };
 	const [agentPlan, setAgentPlan] = useState<{ steps: PlanStep[]; explanation?: string; updatedAt: number } | null>(null);
+	const activeSessionId = conversation?.state?.sessionId || conversation?.instance?.sessionId || selectedInstanceId;
 	useEffect(() => {
 		const handler = (raw: Event) => {
 			const plan = (raw as CustomEvent).detail as { steps?: unknown; explanation?: unknown; updatedAt?: unknown } | undefined;
@@ -795,9 +796,21 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 			const steps = plan.steps.filter((step): step is PlanStep => Boolean(step && typeof step === "object" && typeof (step as { title?: unknown }).title === "string"));
 			if (steps.length) setAgentPlan({ steps, explanation: typeof plan.explanation === "string" ? plan.explanation : undefined, updatedAt: typeof plan.updatedAt === "number" ? plan.updatedAt : Date.now() });
 		};
+		const settledHandler = (raw: Event) => {
+			const detail = (raw as CustomEvent).detail as { sessionId?: unknown } | undefined;
+			if (!detail) return;
+			// Only dismiss the plan of the conversation that just settled; another session's
+			// completion must not hide the plan the user is currently watching.
+			if (typeof detail.sessionId === "string" && detail.sessionId && activeSessionId && detail.sessionId !== activeSessionId) return;
+			setAgentPlan(null);
+		};
 		window.addEventListener("aether:plan-event", handler as EventListener);
-		return () => window.removeEventListener("aether:plan-event", handler as EventListener);
-	}, []);
+		window.addEventListener("aether:turn-settled", settledHandler as EventListener);
+		return () => {
+			window.removeEventListener("aether:plan-event", handler as EventListener);
+			window.removeEventListener("aether:turn-settled", settledHandler as EventListener);
+		};
+	}, [activeSessionId]);
 	useEffect(() => {
 		const handler = (raw: Event) => {
 			const task = (raw as CustomEvent).detail as SubagentTask | undefined;

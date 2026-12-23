@@ -1188,6 +1188,8 @@ export function App() {
 				if (turnError) {
 					setError((current) => shouldDismissInterruptedStreamError(event.status, turnError, current) ? undefined : current);
 				}
+				// The plan panel is a live run indicator, not a permanent artifact.
+				window.dispatchEvent(new CustomEvent("aether:turn-settled", { detail: { sessionId: payload.instanceId, status: event.status } }));
 			}
 			if (payload.instanceId) {
 				if (
