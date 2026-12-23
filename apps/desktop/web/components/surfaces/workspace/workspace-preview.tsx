@@ -3406,30 +3406,37 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 							</ol>
 						</div>
 					)}
-					{subagentTasks.length > 0 && (
-						<div className="subagent-tree-panel" role="status" aria-label="子代理任务树">
+					{/* Read-only research agents are noise in the chat: their work already appears as tool
+					    results, and /btw has its own transcript panel. Only live writable/swarm agents get a tree. */}
+					{subagentTasks.filter((task) => task.status === "running" && task.kind !== "readonly").length > 0 && (
+						<div className="subagent-tree-panel" role="status" aria-label="子代理任务">
 							<div className="subagent-tree-head">
-								<span>子代理任务</span>
-								<span className="subagent-tree-count">{subagentTasks.filter((task) => task.status === "running").length} 运行中 / {subagentTasks.length} 总计</span>
+								<span>子代理运行中</span>
+								<span className="subagent-tree-count">{subagentTasks.filter((task) => task.status === "running" && task.kind !== "readonly").length} 个任务 · 实时进度</span>
 							</div>
-							{subagentTasks.map((task) => (
-								<div className={`subagent-task is-${task.status}`} key={task.id}>
-									<div className="subagent-task-head">
-										<span className="subagent-task-dot" />
-										<span className="subagent-task-kind">{task.kind === "write" ? "可写" : task.kind === "swarm" ? "泳道" : "只读"}</span>
-										<span className="subagent-task-title" title={task.title}>{task.title}</span>
-										<span className="subagent-task-status">{task.status === "running" ? "运行中" : task.status === "done" ? "已完成" : "失败"}</span>
+							{subagentTasks.filter((task) => task.status === "running" && task.kind !== "readonly").map((task) => {
+								const nodes = task.nodes.filter((node) => node.kind !== "task");
+								const visibleNodes = nodes.slice(-4);
+								return (
+									<div className={`subagent-task is-${task.status}`} key={task.id}>
+										<div className="subagent-task-head">
+											<span className="subagent-task-dot" />
+											<span className="subagent-task-kind">{task.kind === "write" ? "可写" : task.kind === "swarm" ? "泳道" : "只读"}</span>
+											<span className="subagent-task-title" title={task.title}>{task.title}</span>
+											<span className="subagent-task-status">运行中</span>
+										</div>
+										{nodes.length > 0 && (
+											<ul className="subagent-task-nodes" aria-label="最近步骤">
+												{visibleNodes.map((node) => (
+													<li key={node.id} className={`is-${node.kind}${node.isError ? " is-error" : ""}`} title={node.detail ?? undefined}>
+														<span className="subagent-node-title">{node.title}</span>
+													</li>
+												))}
+											</ul>
+										)}
 									</div>
-									<ul className="subagent-task-nodes">
-										{task.nodes.filter((node) => node.kind !== "task").slice(-12).map((node) => (
-											<li key={node.id} className={`is-${node.kind}${node.isError ? " is-error" : ""}`}>
-												<span className="subagent-node-title">{node.title}</span>
-												{node.detail && <details><summary>详情</summary><pre>{node.detail}</pre></details>}
-											</li>
-										))}
-									</ul>
-								</div>
-							))}
+								);
+							})}
 						</div>
 					)}
 					{btwRuns.length > 0 && (
