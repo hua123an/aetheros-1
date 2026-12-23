@@ -416,6 +416,8 @@ export function NowSurface({
 	};
 
 	const companyNews = feedItems.filter((item) => item.kind === "news" && Boolean(item.company));
+	const labNews = companyNews.filter((item) => item.company !== "TechCrunch");
+	const industryNews = companyNews.filter((item) => item.company === "TechCrunch");
 	const communityNews = feedItems.filter((item) => item.kind === "news" && !item.company);
 	const repoNews = feedItems.filter((item) => item.kind === "repo");
 	const paperNews = feedItems.filter((item) => item.kind === "paper");
@@ -685,9 +687,10 @@ export function NowSurface({
 						) : feedItems.length > 0 ? (
 							intelTab === "all" ? (
 								<div className="now-intel-groups">
-									{renderIntelSection("company", "头部 AI 公司", companyNews, "company", 5)}
+									{renderIntelSection("company", "头部 AI 公司", labNews, "company", 5)}
 									{renderIntelSection("repo", "Agent 项目", repoNews, "repo", 4)}
 									{renderIntelSection("paper", "AI 论文", paperNews, "paper", 4)}
+									{renderIntelSection("industry", "行业动态", industryNews, "company", 4)}
 									{renderIntelSection("community", "社区热榜", communityNews, "community", 4)}
 								</div>
 							) : (
