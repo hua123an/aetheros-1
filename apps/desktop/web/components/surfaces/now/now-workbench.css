@@ -1405,3 +1405,189 @@
 .now-digest-empty {
 	margin: 0;
 }
+
+/* ── Today intel feed (company news, agent projects, papers) ─────────────── */
+.now-intel-controls {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
+
+.now-intel-tabs {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border-radius: 8px;
+	background: var(--bg-subtle);
+	border: 1px solid var(--border-subtle);
+}
+
+.now-intel-tab {
+	border: none;
+	background: transparent;
+	color: var(--text-muted);
+	font-family: inherit;
+	font-size: 11.5px;
+	font-weight: 500;
+	padding: 3px 8px;
+	border-radius: 6px;
+	cursor: pointer;
+	transition: background 140ms ease, color 140ms ease;
+}
+
+.now-intel-tab:hover { color: var(--text); }
+
+.now-intel-tab.is-active {
+	background: var(--bg-elevated);
+	color: var(--text);
+	box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.now-intel-updated {
+	font-size: 11px;
+	color: var(--text-faint);
+	white-space: nowrap;
+}
+
+.now-intel-note {
+	margin: 0;
+	padding: 8px 16px;
+	font-size: 11.5px;
+	line-height: 1.45;
+	color: var(--warning, #b45309);
+	background: color-mix(in srgb, var(--warning, #f59e0b) 8%, transparent);
+	border-bottom: 1px solid var(--border-subtle);
+}
+
+.now-intel-group { border-top: 1px solid var(--border-subtle); }
+.now-intel-group:first-child { border-top: 0; }
+
+.now-intel-group-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 12px 16px 4px;
+}
+
+.now-intel-group-head h3 {
+	margin: 0;
+	font-size: 12.5px;
+	font-weight: 650;
+	color: var(--text-secondary);
+	letter-spacing: 0.01em;
+}
+
+.now-intel-group-count {
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--bg-subtle);
+	color: var(--text-faint);
+	font-size: 10.5px;
+}
+
+.now-intel-group-head .now-link { margin-left: auto; }
+
+.now-intel-list {
+	list-style: none;
+	margin: 0;
+	padding: 4px 12px 10px;
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 2px 10px;
+}
+
+.now-intel-list-full { grid-template-columns: minmax(0, 1fr); padding: 8px 16px 14px; }
+
+.now-intel-item {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 9px 10px;
+	border-radius: 10px;
+	border: 1px solid transparent;
+	min-width: 0;
+	transition: background 140ms ease, border-color 140ms ease;
+}
+
+.now-intel-item:hover {
+	background: var(--bg-subtle);
+	border-color: var(--border-subtle);
+}
+
+.now-intel-meta {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	font-size: 11px;
+	color: var(--text-muted);
+	min-width: 0;
+}
+
+.now-intel-kind {
+	flex: 0 0 auto;
+	padding: 1px 6px;
+	border-radius: 5px;
+	background: var(--accent-soft);
+	color: var(--accent);
+	font-size: 10.5px;
+	font-weight: 600;
+}
+
+.now-intel-kind.is-repo { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.now-intel-kind.is-paper { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text-secondary); }
+
+.now-intel-source { color: var(--text-secondary); font-weight: 500; min-width: 0; }
+
+.now-intel-title {
+	border: none;
+	background: transparent;
+	padding: 0;
+	text-align: left;
+	font-family: inherit;
+	font-size: 13px;
+	font-weight: 550;
+	line-height: 1.45;
+	color: var(--text);
+	cursor: pointer;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.now-intel-title:hover { color: var(--accent); }
+
+.now-intel-summary {
+	margin: 0;
+	font-size: 11.5px;
+	line-height: 1.45;
+	color: var(--text-muted);
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.now-intel-actions {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	font-size: 11px;
+}
+
+@media (max-width: 900px) {
+	.now-intel-list { grid-template-columns: minmax(0, 1fr); }
+	.now-intel-controls { justify-content: flex-start; }
+}
+
+.now-intel-footnote {
+	margin: 0;
+	padding: 8px 16px 10px;
+	border-top: 1px solid var(--border-subtle);
+	font-size: 11px;
+	color: var(--text-faint);
+}

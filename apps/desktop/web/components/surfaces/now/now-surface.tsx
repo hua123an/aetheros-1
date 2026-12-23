@@ -20,9 +20,7 @@ import type { PersonalGoalRecord, TodayBriefing, View } from "../../../lib/app-t
 import type { HomeDigest } from "../../../types.ts";
 import {
 	desktopApi,
-	type TechFeedCategory,
 	type TechFeedItem,
-	type TechFeedTopic,
 } from "../../../api.ts";
 import { useAgentOS } from "../../../lib/agent-os.ts";
 import { draftStore } from "../../../lib/draft-store";
@@ -36,17 +34,20 @@ const TODAY_DRAFT_KEY = "__today_draft__";
 
 const WEEKDAYS = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"] as const;
 
-const FEED_TOPIC_TABS: Array<{ id: TechFeedTopic; label: string }> = [
+type IntelTab = "all" | "company" | "repo" | "paper" | "community";
+
+const INTEL_TABS: Array<{ id: IntelTab; label: string }> = [
 	{ id: "all", label: "全部" },
-	{ id: "ai-agent", label: "AI Agent" },
-	{ id: "ai", label: "AI" },
-	{ id: "tech", label: "科技" },
+	{ id: "company", label: "公司动态" },
+	{ id: "repo", label: "Agent 项目" },
+	{ id: "paper", label: "论文" },
+	{ id: "community", label: "社区热榜" },
 ];
 
-const FEED_CATEGORY_LABELS: Record<TechFeedCategory, string> = {
-	"ai-agent": "Agent",
-	ai: "AI",
-	tech: "科技",
+const INTEL_KIND_LABELS: Record<TechFeedItem["kind"], string> = {
+	news: "动态",
+	paper: "论文",
+	repo: "项目",
 };
 
 interface NowSurfaceProps {
@@ -167,10 +168,12 @@ export function NowSurface({
 	const [now, setNow] = useState(() => new Date());
 	const [busyCardId, setBusyCardId] = useState<string>();
 	const [notice, setNotice] = useState<string>();
-	const [feedTopic, setFeedTopic] = useState<TechFeedTopic>("all");
+	const [intelTab, setIntelTab] = useState<IntelTab>("all");
 	const [feedItems, setFeedItems] = useState<TechFeedItem[]>([]);
 	const [feedLoading, setFeedLoading] = useState(false);
 	const [feedError, setFeedError] = useState<string>();
+	const [feedUpdatedAt, setFeedUpdatedAt] = useState<string>();
+	const [feedUnavailable, setFeedUnavailable] = useState<string[]>([]);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -189,12 +192,14 @@ export function NowSurface({
 		return () => clearTimeout(timer);
 	}, [notice]);
 
-	const loadTechFeed = async (topic: TechFeedTopic, forceRefresh = false) => {
+	const loadTechFeed = async (forceRefresh = false) => {
 		setFeedLoading(true);
 		setFeedError(undefined);
 		try {
-			const res = await desktopApi.getTechFeed({ topic, forceRefresh, limit: 8 });
+			const res = await desktopApi.getTechFeed({ topic: "all", forceRefresh, limit: 80 });
 			setFeedItems(Array.isArray(res?.items) ? res.items : []);
+			setFeedUpdatedAt(res?.fetchedAt);
+			setFeedUnavailable(Array.isArray(res?.unavailable) ? res.unavailable : []);
 		} catch (error) {
 			setFeedError(error instanceof Error ? error.message : String(error));
 		} finally {
@@ -203,8 +208,8 @@ export function NowSurface({
 	};
 
 	useEffect(() => {
-		void loadTechFeed(feedTopic, false);
-	}, [feedTopic]);
+		void loadTechFeed(false);
+	}, []);
 	const [digest, setDigest] = useState<HomeDigest | null>(null);
 	const [digestLoading, setDigestLoading] = useState(false);
 	const [digestError, setDigestError] = useState<string>();
@@ -410,6 +415,63 @@ export function NowSurface({
 		return `${Math.round(seconds / 86_400)} 天`;
 	};
 
+	const companyNews = feedItems.filter((item) => item.kind === "news" && Boolean(item.company));
+	const communityNews = feedItems.filter((item) => item.kind === "news" && !item.company);
+	const repoNews = feedItems.filter((item) => item.kind === "repo");
+	const paperNews = feedItems.filter((item) => item.kind === "paper");
+	const intelItemsForTab = (tab: IntelTab): TechFeedItem[] => tab === "company" ? companyNews
+		: tab === "repo" ? repoNews
+			: tab === "paper" ? paperNews
+				: tab === "community" ? communityNews
+					: feedItems;
+	const formatStars = (stars?: number): string => stars === undefined ? ""
+		: stars >= 10_000 ? `${(stars / 1000).toFixed(1)}k` : String(stars);
+	const renderIntelItem = (item: TechFeedItem) => (
+		<li className="now-intel-item" key={item.id}>
+			<div className="now-intel-meta">
+				<span className={`now-intel-kind is-${item.kind}`}>{INTEL_KIND_LABELS[item.kind] ?? "资讯"}</span>
+				<span className="now-intel-source">{item.company ?? item.source}</span>
+				{item.publishedAt && <span>· {elapsed(item.publishedAt)}前</span>}
+				{item.kind === "repo" && item.stars !== undefined && <span>· ★ {formatStars(item.stars)}</span>}
+				{item.kind === "repo" && item.language && <span>· {item.language}</span>}
+				{item.kind === "news" && !item.company && item.score !== undefined && <span>· {item.score} 热度</span>}
+			</div>
+			<button type="button" className="now-intel-title" onClick={() => openUrl(item.url)} title={item.url}>
+				{item.title}
+			</button>
+			{item.summary && <p className="now-intel-summary">{item.summary}</p>}
+			<div className="now-intel-actions">
+				<button
+					type="button"
+					className="now-link"
+					onClick={() => fillPrompt(`帮我快速解读这条资讯，重点说清它是什么、为什么重要、和我有什么关系：${item.title} (${item.url})`)}
+				>
+					问助理
+				</button>
+				<button type="button" className="now-link" onClick={() => openUrl(item.url)}>
+					打开原文
+				</button>
+			</div>
+		</li>
+	);
+	const renderIntelSection = (key: string, title: string, items: TechFeedItem[], tab: IntelTab, limit: number) => {
+		if (!items.length) return null;
+		return (
+			<section className="now-intel-group" key={key}>
+				<div className="now-intel-group-head">
+					<h3>{title}</h3>
+					<span className="now-intel-group-count">{items.length}</span>
+					{items.length > limit && (
+						<button type="button" className="now-link" onClick={() => setIntelTab(tab)}>
+							查看全部 <ArrowRight size={12} />
+						</button>
+					)}
+				</div>
+				<ul className="now-intel-list">{items.slice(0, limit).map(renderIntelItem)}</ul>
+			</section>
+		);
+	};
+
 	return (
 		<div className="now-workbench">
 			<div className="now-scroll" ref={scrollRef}>
@@ -573,6 +635,75 @@ export function NowSurface({
 							)}
 						</div>
 					)}
+
+					<section className="now-card now-intel-section" aria-labelledby="now-intel-title">
+						<div className="now-card-head now-intel-head">
+							<h2 id="now-intel-title">
+								<Sparkles size={14} />
+								今日情报
+							</h2>
+							<div className="now-intel-controls">
+								<div className="now-intel-tabs" role="tablist" aria-label="情报分类">
+									{INTEL_TABS.map((tab) => (
+										<button
+											key={tab.id}
+											type="button"
+											role="tab"
+											aria-selected={intelTab === tab.id}
+											className={`now-intel-tab${intelTab === tab.id ? " is-active" : ""}`}
+											onClick={() => setIntelTab(tab.id)}
+										>
+											{tab.label}
+										</button>
+									))}
+								</div>
+								{feedUpdatedAt && (
+									<span className="now-intel-updated">
+										{new Date(feedUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} 更新
+									</span>
+								)}
+								<button
+									type="button"
+									className="now-inline-icon"
+									aria-label="刷新情报"
+									title="刷新情报"
+									disabled={feedLoading}
+									onClick={() => void loadTechFeed(true)}
+								>
+									<RefreshCw size={11} className={feedLoading ? "spin" : undefined} />
+								</button>
+							</div>
+						</div>
+
+						{feedError && !feedItems.length ? (
+							<div className="now-empty-state">
+								<p className="now-empty">情报暂不可用：{feedError}</p>
+								<button type="button" className="now-link" onClick={() => void loadTechFeed(true)}>
+									重试
+								</button>
+							</div>
+						) : feedItems.length > 0 ? (
+							intelTab === "all" ? (
+								<div className="now-intel-groups">
+									{renderIntelSection("company", "头部 AI 公司", companyNews, "company", 5)}
+									{renderIntelSection("repo", "Agent 项目", repoNews, "repo", 4)}
+									{renderIntelSection("paper", "AI 论文", paperNews, "paper", 4)}
+									{renderIntelSection("community", "社区热榜", communityNews, "community", 4)}
+								</div>
+							) : (
+								<ul className="now-intel-list now-intel-list-full">
+									{intelItemsForTab(intelTab).map(renderIntelItem)}
+								</ul>
+							)
+						) : (
+							<p className="now-empty now-feed-empty">
+								{feedLoading ? "正在拉取 AI 新闻、Agent 项目与论文…" : "暂无相关资讯。"}
+							</p>
+						)}
+						{feedUnavailable.length > 0 && (
+							<p className="now-intel-footnote">本次未返回：{feedUnavailable.join("、")}</p>
+						)}
+					</section>
 
 					{/* Conditional Full-Width Approvals Banner (keeps Bento rows aligned) */}
 					{openCards.length > 0 && (
@@ -843,92 +974,7 @@ export function NowSurface({
 						onOpenUrl={openUrl}
 						onComposePrompt={fillPrompt}
 					/>
-					<section className="now-card now-feed-section" aria-labelledby="now-feed-title">
-						<div className="now-card-head">
-							<h2 id="now-feed-title">
-								<Sparkles size={14} />
-								前沿资讯
-							</h2>
-							<div className="now-feed-controls">
-								<div className="now-feed-tabs" role="tablist" aria-label="资讯分类">
-									{FEED_TOPIC_TABS.map((tab) => (
-										<button
-											key={tab.id}
-											type="button"
-											role="tab"
-											aria-selected={feedTopic === tab.id}
-											className={`now-feed-tab${feedTopic === tab.id ? " is-active" : ""}`}
-											onClick={() => setFeedTopic(tab.id)}
-										>
-											{tab.label}
-										</button>
-									))}
-								</div>
-								<button
-									type="button"
-									className="now-inline-icon"
-									aria-label="刷新资讯"
-									title="刷新资讯"
-									disabled={feedLoading}
-									onClick={() => void loadTechFeed(feedTopic, true)}
-								>
-									<RefreshCw size={11} className={feedLoading ? "spin" : undefined} />
-								</button>
-							</div>
-						</div>
 
-						{feedError && !feedItems.length ? (
-							<div className="now-empty-state">
-								<p className="now-empty">资讯暂不可用：{feedError}</p>
-								<button
-									type="button"
-									className="now-link"
-									onClick={() => void loadTechFeed(feedTopic, true)}
-								>
-									重试
-								</button>
-							</div>
-						) : feedItems.length > 0 ? (
-							<ul className="now-feed-grid">
-								{feedItems.slice(0, 6).map((item, idx) => (
-									<li key={`${item.url}-${idx}`} className="now-feed-tile">
-										<div className="now-feed-tile-top">
-											<span className="now-feed-badge">
-												{FEED_CATEGORY_LABELS[item.category] ?? "科技"}
-											</span>
-											<span className="now-feed-source">
-												{item.source}
-												{item.publishedAt ? ` · ${elapsed(item.publishedAt)}前` : ""}
-											</span>
-											<button
-												type="button"
-												className="now-feed-ask"
-												onClick={() =>
-													fillPrompt(
-														`帮我快速解读这篇资讯，重点总结启发：${item.title} (${item.url})`,
-													)
-												}
-											>
-												问助理
-											</button>
-										</div>
-										<button
-											type="button"
-											className="now-feed-link"
-											onClick={() => openUrl(item.url)}
-											title={item.title}
-										>
-											{item.title}
-										</button>
-									</li>
-								))}
-							</ul>
-						) : (
-							<p className="now-empty now-feed-empty">
-								{feedLoading ? "正在拉取 AI 与科技资讯…" : "暂无相关资讯。"}
-							</p>
-						)}
-					</section>
 				</div>
 			</div>
 		</div>

@@ -1218,6 +1218,7 @@ export interface RuntimeUpdateCheckResult {
 
 export type TechFeedCategory = "ai-agent" | "ai" | "tech";
 export type TechFeedTopic = "all" | TechFeedCategory;
+export type TechFeedKind = "news" | "paper" | "repo";
 
 export interface TechFeedItem {
 	id: string;
@@ -1225,10 +1226,14 @@ export interface TechFeedItem {
 	url: string;
 	source: string;
 	category: TechFeedCategory;
+	kind: TechFeedKind;
+	company?: string;
 	publishedAt: string;
 	score?: number;
 	commentsCount?: number;
 	summary?: string;
+	stars?: number;
+	language?: string;
 }
 
 export interface TechFeedResponse {
@@ -1236,6 +1241,7 @@ export interface TechFeedResponse {
 	fetchedAt: string;
 	sources: string[];
 	partialError?: string;
+	unavailable?: string[];
 }
 
 export interface RuntimeUpdateProgress {

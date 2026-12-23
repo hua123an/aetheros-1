@@ -3429,6 +3429,9 @@ async function main(): Promise<void> {
 				respondApproval: (sessionId, requestId, approved, remember) => respondToJevApproval(sessionId, requestId, approved, remember),
 			}).catch((error) => console.error(`[lan] startup failed: ${error instanceof Error ? error.message : String(error)}`));
 			void dispatchDueTasks();
+			// Warm the Today intel cache in the background so the first page open does not
+			// wait on ten lab feeds and GitHub.
+			void getTechFeed().catch(() => undefined);
 			taskSchedulerTimer = setInterval(() => void dispatchDueTasks(), 10_000);
 		}).catch((error: unknown) => {
 			console.error(`Could not secure daemon socket: ${String(error)}`);
