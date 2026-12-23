@@ -2340,9 +2340,9 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 
 				{/* Primary Navigation */}
 <nav className="pa-nav-group">
-{(["today", "chat", "goals", "projects", "memory", "activity", "agent"] as const).map((view) => {
-const labels = { today: "今日", chat: "对话", goals: "目标", projects: "项目", memory: "记忆", activity: "活动", agent: "智能体" };
-const icons = { today: Home, chat: MessageSquare, goals: Target, projects: Folder, memory: BrainCircuit, activity: Clock3, agent: Shield };
+{(["today", "chat", "goals", "projects", "memory", "activity", "tasks", "agent"] as const).map((view) => {
+const labels = { today: "今日", chat: "对话", goals: "目标", projects: "项目", memory: "记忆", activity: "活动", tasks: "定时任务", agent: "智能体" };
+const icons = { today: Home, chat: MessageSquare, goals: Target, projects: Folder, memory: BrainCircuit, activity: Clock3, tasks: ListTodo, agent: Shield };
 const Icon = icons[view];
 const selected = activeView === view || (view === "activity" && activeView === "git");
 return (
