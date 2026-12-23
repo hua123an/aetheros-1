@@ -62,7 +62,7 @@ import {
 } from "./capability-ops.js";
 import { getTodayBriefing } from "./proactive-ops.js";
 import { getTechFeed } from "./tech-feed-ops.js";
-import { pushIntel, runIntelPushCycle, type IntelPushResult } from "./intel-push.js";
+import { appendIntelReply, pushIntel, readIntelStream, runIntelPushCycle, type IntelPushResult } from "./intel-push.js";
 import { getHomeDigest, watchHomeDigest } from "./home-digest.js";
 import { runEvolutionScan, runEvolutionRegressionScan } from "./evolution-ops.js";
 import { executeEvolutionProposal } from "./evolution-execution.js";
@@ -652,8 +652,8 @@ function notifyIntelPush(result: IntelPushResult | null): void {
 	const body = result.kind === "breaking"
 		? first?.title ?? "有一条新的相关资讯"
 		: result.items.slice(0, 3).map((item) => item.title).join("；");
-	emitGlobalEvent({ type: "desktop_notification", title, body, sessionId: result.sessionId });
-	logDaemonEvent("info", `[intel-push] ${result.kind} session=${result.sessionId} items=${result.items.length}`);
+	emitGlobalEvent({ type: "desktop_notification", title, body, view: "today" });
+	logDaemonEvent("info", `[intel-push] ${result.kind} message=${result.messageId} items=${result.items.length}`);
 }
 
 async function dispatchDueTasks(): Promise<void> {
@@ -1747,7 +1747,16 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const kind = op.kind === "breaking" ? "breaking" : "digest";
 						const result = await pushIntel({ force: true, kind });
 						notifyIntelPush(result);
-						respond(socket, id, { pushed: Boolean(result), sessionId: result?.sessionId, items: result?.items?.length ?? 0 });
+						respond(socket, id, { pushed: Boolean(result), messageId: result?.messageId, items: result?.items?.length ?? 0 });
+						break;
+					}
+					case "intel_stream": {
+						const limit = typeof op.limit === "number" ? op.limit : 80;
+						respond(socket, id, readIntelStream(limit));
+						break;
+					}
+					case "intel_reply": {
+						respond(socket, id, { message: appendIntelReply(typeof op.text === "string" ? op.text : "") });
 						break;
 					}
 					case "get_tech_feed":

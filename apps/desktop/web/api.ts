@@ -531,6 +531,8 @@ const res = isMacOS
 		call<{ success: boolean }>("delete_personal_goal", { id }),
 	getTodayBriefing: () =>
 		call<TodayBriefing>("get_today_briefing"),
+	getIntelStream: (limit = 80) => call<{ messages: IntelStreamMessage[]; lastPushAt?: string }>("intel_stream", { limit }),
+	replyIntel: (text: string) => call<{ message: IntelStreamMessage }>("intel_reply", { text }),
 	getTechFeed: (params?: { topic?: "all" | "ai-agent" | "ai" | "tech"; forceRefresh?: boolean; limit?: number }) =>
 		call<TechFeedResponse>("get_tech_feed", params),
 	listActionCards: (status?: string, limit = 50) =>
@@ -1215,6 +1217,14 @@ export interface RuntimeUpdateCheckResult {
 	assetUrl?: string;
 	assetSize?: number;
 }
+
+export type IntelStreamMessage = {
+	id: string;
+	role: "assistant" | "user";
+	content: string;
+	createdAt: string;
+	kind?: "digest" | "hourly" | "breaking";
+};
 
 export type TechFeedCategory = "ai-agent" | "ai" | "tech";
 export type TechFeedTopic = "all" | TechFeedCategory;

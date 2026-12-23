@@ -35,11 +35,11 @@ final class BridgeRouter: @unchecked Sendable {
             else { return }
             let body = event["body"]?.stringValue ?? event["message"]?.stringValue ?? ""
             guard !body.isEmpty else { return }
-            let sessionId = event["sessionId"]?.stringValue
+            let view = event["view"]?.stringValue
             Notifications.shared.show(title: title, body: body) { [weak self] in
                 Notifications.shared.focusMainWindow()
-                if let sessionId {
-                    self?.push(channel: "aether:select-conversation", payload: .string(sessionId))
+                if let view {
+                    self?.push(channel: "aether:navigate", payload: .object(["view": .string(view)]))
                 }
             }
         }

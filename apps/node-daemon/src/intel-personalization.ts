@@ -3,8 +3,8 @@ import { getUserProfile } from "./conversation-config.js";
 import { readMemoryHandbook } from "./memory-ops.js";
 import { instancesPath } from "./paths.js";
 import { listPersonalMemories } from "./storage.js";
-import { readAgentHistory } from "./journal.js";
-import { listSessions } from "./sessions.js";
+import { DatabaseSync } from "node:sqlite";
+import { databasePath } from "./paths.js";
 
 /**
  * Topics we can recognise in the user's own memory, profile, and active projects.
@@ -89,28 +89,26 @@ function collectMatches(text: string, aliases: string[]): number {
 	return count;
 }
 
-function messageText(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.flatMap((block) => block && typeof block === "object" && (block as { type?: unknown }).type === "text" && typeof (block as { text?: unknown }).text === "string"
-			? [(block as { text: string }).text]
-			: [])
-		.join("\n");
-}
-
-/** Replies in the push conversation are the user's latest steering signal. */
-async function readPushConversationFeedback(): Promise<string> {
+/** Replies in the Today intel stream are the user's latest steering signal. */
+function readIntelFeedback(): string {
 	try {
-		const session = (await listSessions()).find((item) => item.name === "情报推送" && !item.ephemeral);
-		if (!session) return "";
-		const history = await readAgentHistory(session.sessionId);
-		return history
-			.filter((message) => message.role === "user")
-			.slice(-20)
-			.map((message) => messageText(message.content))
-			.filter(Boolean)
-			.join("\n");
+		const db = new DatabaseSync(databasePath, { readOnly: true });
+		try {
+			const row = db.prepare("SELECT value FROM key_values WHERE key=?").get("intel:stream") as { value?: string } | undefined;
+			const parsed = row?.value ? JSON.parse(row.value) as { messages?: unknown } : {};
+			const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
+			return messages
+				.filter((message): message is { role: string; content: string } => Boolean(
+					message && typeof message === "object"
+					&& (message as { role?: unknown }).role === "user"
+					&& typeof (message as { content?: unknown }).content === "string",
+				))
+				.slice(-20)
+				.map((message) => message.content)
+				.join("\n");
+		} finally {
+			db.close();
+		}
 	} catch {
 		return "";
 	}
@@ -180,7 +178,7 @@ export async function buildIntelInterestProfile(): Promise<IntelInterestProfile>
 		readMemories(),
 		Promise.resolve(readMemoryHandbook()).catch(() => ""),
 		readProjectNames(),
-		readPushConversationFeedback(),
+		Promise.resolve(readIntelFeedback()),
 	]);
 
 	const profileText = Object.entries(profile)
@@ -202,9 +200,12 @@ export async function buildIntelInterestProfile(): Promise<IntelInterestProfile>
 		});
 	}
 	sources.push({ text: handbook, multiplier: 0.6 }, { text: projects, multiplier: 1.2 });
-	// The user can simply reply in the push conversation ("多推 Rust", "关注本地模型")
-	// and that message becomes a strong, immediate interest signal.
-	sources.push({ text: pushFeedback, multiplier: 2.5 });
+	// The user can simply reply in the Today stream ("多推 Rust", "少推模型发布"). Split
+	// clauses so a negative request subtracts that topic instead of accidentally boosting it.
+	for (const clause of pushFeedback.split(/[。！？；\n，,]/).map((part) => part.trim()).filter(Boolean)) {
+		const negative = /少推|不要|不感兴趣|别推|减少|取消/.test(clause);
+		sources.push({ text: clause, multiplier: negative ? -2.5 : 2.5 });
+	}
 	return { interests: deriveIntelInterests(sources) };
 }
 

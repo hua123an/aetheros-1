@@ -1,6 +1,8 @@
 // Generated routing table: channel name -> daemon app operation name.
 
 let mechanicalAppRoutes: [String: String] = [
+    "intel_reply": "intel_reply",
+    "intel_stream": "intel_stream",
     "ack_superagent_notification": "ack_superagent_notification",
     "app_authorization_status": "app_authorization_status",
     "apply_diff_hunks": "apply_diff_hunks",
