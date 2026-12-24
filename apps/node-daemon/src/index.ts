@@ -3484,6 +3484,13 @@ async function main(): Promise<void> {
 			// Warm the Today intel cache in the background so the first page open does not
 			// wait on ten lab feeds and GitHub.
 			void getTechFeed().catch(() => undefined);
+			// Seed the intel stream with a digest if it is still empty (fresh install).
+			void (async () => {
+				try {
+					const stream = await readIntelStream(1);
+					if (!stream.messages.length) await pushIntel({ kind: "digest" });
+				} catch { /* best-effort */ }
+			})();
 			// If the user enabled the Tailscale remote node, bring it back up on boot.
 			void (async () => {
 				try {

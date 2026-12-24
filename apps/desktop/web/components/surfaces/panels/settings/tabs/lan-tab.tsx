@@ -253,7 +253,7 @@ export const LanTab: FC = () => {
 										<button
 											type="button"
 											className="button primary"
-											onClick={() => { window.open(tailscale.authUrl!, "_blank"); setTailscaleToast("授权完成后自动检测状态"); }}
+											onClick={() => { void desktopApi.openExternalUrl(tailscale.authUrl!).catch(() => window.open(tailscale.authUrl!, "_blank")); setTailscaleToast("授权完成后自动检测状态"); }}
 										>
 											打开授权页面
 										</button>
