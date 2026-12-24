@@ -63,6 +63,7 @@ import {
 import { getTodayBriefing } from "./proactive-ops.js";
 import { getTechFeed } from "./tech-feed-ops.js";
 import { appendIntelReply, pushIntel, readIntelStream, runIntelPushCycle, type IntelPushResult } from "./intel-push.js";
+import { tailscaleStart, tailscaleStatus, tailscaleStop } from "./tailscale-ops.js";
 import { getHomeDigest, watchHomeDigest } from "./home-digest.js";
 import { runEvolutionScan, runEvolutionRegressionScan } from "./evolution-ops.js";
 import { executeEvolutionProposal } from "./evolution-execution.js";
@@ -1754,6 +1755,22 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const result = await pushIntel({ force: true, kind });
 						notifyIntelPush(result);
 						respond(socket, id, { pushed: Boolean(result), messageId: result?.messageId, items: result?.items?.length ?? 0 });
+						break;
+					}
+					case "tailscale_status":
+						respond(socket, id, await tailscaleStatus());
+						break;
+					case "tailscale_start": {
+						const port = typeof op.port === "number" && op.port > 0 ? op.port : 8765;
+						const status = await tailscaleStart("aetheros", port);
+						void updateAppSettings({ tailscaleEnabled: true }).catch(() => undefined);
+						respond(socket, id, status);
+						break;
+					}
+					case "tailscale_stop": {
+						await tailscaleStop();
+						void updateAppSettings({ tailscaleEnabled: false }).catch(() => undefined);
+						respond(socket, id, { running: false });
 						break;
 					}
 					case "intel_stream": {
@@ -3467,6 +3484,15 @@ async function main(): Promise<void> {
 			// Warm the Today intel cache in the background so the first page open does not
 			// wait on ten lab feeds and GitHub.
 			void getTechFeed().catch(() => undefined);
+			// If the user enabled the Tailscale remote node, bring it back up on boot.
+			void (async () => {
+				try {
+					const bootSettings = await getAppSettings();
+					if (bootSettings.tailscaleEnabled === true) {
+						await tailscaleStart("aetheros", typeof bootSettings.lanPort === "number" ? bootSettings.lanPort : 8765);
+					}
+				} catch { /* tailscale start is best-effort; settings page shows errors */ }
+			})();
 			// Act like an assistant: put the curated brief into the sidebar conversation
 			// instead of waiting for someone to open a feed page.
 			setTimeout(() => { void runIntelPushCycle().then(notifyIntelPush).catch(() => undefined); }, 4_000).unref();

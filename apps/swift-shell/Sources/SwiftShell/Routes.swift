@@ -3,6 +3,9 @@
 let mechanicalAppRoutes: [String: String] = [
     "intel_reply": "intel_reply",
     "intel_stream": "intel_stream",
+    "tailscale_start": "tailscale_start",
+    "tailscale_status": "tailscale_status",
+    "tailscale_stop": "tailscale_stop",
     "ack_superagent_notification": "ack_superagent_notification",
     "app_authorization_status": "app_authorization_status",
     "apply_diff_hunks": "apply_diff_hunks",

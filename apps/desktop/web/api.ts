@@ -531,6 +531,9 @@ const res = isMacOS
 		call<{ success: boolean }>("delete_personal_goal", { id }),
 	getTodayBriefing: () =>
 		call<TodayBriefing>("get_today_briefing"),
+	tailscaleStatus: () => call<TailscaleStatus>("tailscale_status", undefined, 2),
+	tailscaleStart: (hostname = "aetheros", port = 8765) => call<TailscaleStatus>("tailscale_start", { hostname, port }, 2),
+	tailscaleStop: () => call<{ running: boolean }>("tailscale_stop", undefined, 2),
 	getIntelStream: (limit = 80) => call<{ messages: IntelStreamMessage[]; lastPushAt?: string }>("intel_stream", { limit }),
 	replyIntel: (text: string) => call<{ message: IntelStreamMessage }>("intel_reply", { text }),
 	getTechFeed: (params?: { topic?: "all" | "ai-agent" | "ai" | "tech"; forceRefresh?: boolean; limit?: number }) =>
@@ -1217,6 +1220,15 @@ export interface RuntimeUpdateCheckResult {
 	assetUrl?: string;
 	assetSize?: number;
 }
+
+export type TailscaleStatus = {
+	running: boolean;
+	hostname?: string;
+	ip?: string;
+	url?: string;
+	authUrl?: string;
+	error?: string;
+};
 
 export type IntelStreamMessage = {
 	id: string;
