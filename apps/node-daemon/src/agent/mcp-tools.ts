@@ -98,6 +98,31 @@ function toolName(server: ConfiguredMcpServer, tool: Tool): string {
 	return `mcp_${digest}_${server.config.name}_${tool.name}`.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 64);
 }
 
+/**
+ * A server's tool description often omits which parameters are actually required, and Pi's
+ * `tool_search` BM25 index ranks on description + property names, not on `required`. The model
+ * therefore guesses arguments and the first call fails validation. Append a concise
+ * "Requires …" line to the tool description so the first call carries the right args.
+ */
+function requiredParamsHint(tool: Tool): string {
+	const schema = tool.inputSchema as { required?: string[]; properties?: Record<string, { type?: string; enum?: unknown[] }> } | undefined;
+	const required = schema?.required;
+	if (!required?.length) return "no required parameters";
+	return required.map((name) => {
+		const prop = schema?.properties?.[name];
+		const type = prop?.type ?? "any";
+		const enumHint = Array.isArray(prop?.enum) && prop.enum.length > 0 ? ` (${prop.enum.join("|")})` : "";
+		return `${name}:${type}${enumHint}`;
+	}).join(", ");
+}
+
+function enrichMcpToolDescription(tool: Tool): string {
+	const base = tool.description?.trim() || `Call ${tool.name} on MCP server`;
+	const schema = tool.inputSchema as { required?: string[] } | undefined;
+	if (!schema?.required?.length) return base;
+	return `${base}\nRequires: ${requiredParamsHint(tool)}`;
+}
+
 function toolContent(result: CallToolResult) {
 	return result.content.map((block) => {
 		if (block.type === "text") return { type: "text" as const, text: block.text };
@@ -450,7 +475,7 @@ export async function loadMcpTools(input: {
 					connectedClient.onerror = (error) => setState(server, connectionId, "error", names, describeMcpError(config, error));
 				}
 				return discovered.map((tool) => ({
-					name: toolName(server, tool), label: `${config.name}: ${tool.title ?? tool.name}`, description: tool.description ?? `Call ${tool.name} on MCP server ${config.name}`,
+					name: toolName(server, tool), label: `${config.name}: ${tool.title ?? tool.name}`, description: enrichMcpToolDescription(tool),
 					namespace: { name: config.name },
 					...(config.exposure ? { exposure: config.exposure } : {}),
 					parameters: Type.Unsafe(tool.inputSchema),
@@ -469,7 +494,13 @@ export async function loadMcpTools(input: {
 							updateActionAuthorization(actionId, result.isError ? "failed" : "succeeded", result.isError ? "MCP server returned a tool error" : "MCP tool completed");
 							return { content: toolContent(result as CallToolResult), details: { server: config.name, tool: tool.name, structuredContent: result.structuredContent }, ...(result.isError ? { isError: true } : {}) };
 						} catch (error) {
-							const message = describeMcpError(config, error);
+							const rawMessage = describeMcpError(config, error);
+							// -32602 is JSON-RPC invalid-params: the model passed wrong arguments.
+							// Rewrite it so the model learns the fix on the next call instead of
+							// repeating the same mistake.
+							const message = /-32602|invalid params|validation/i.test(rawMessage)
+								? `${rawMessage}\nFix: call ${tool.name} with its required parameters — ${requiredParamsHint(tool)}`
+								: rawMessage;
 							if (pooledEntry && /closed|broken pipe|EPIPE|not connected|connection/i.test(message)) {
 								evictPooledEntry(pooledEntry);
 							}
