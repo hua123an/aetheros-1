@@ -460,7 +460,7 @@ export function McpSettings({
 												<span style={{ color: server.probe.ok ? "#22c55e" : "#ef4444" }}>
 													{server.probe.tool} · {server.probe.ok ? "成功" : "失败"} · {server.probe.ms}ms
 												</span>
-											) : "—"}
+											) : server.status === "connected" ? "未探测" : "—"}
 										</td>
 										<td style={{ padding: "4px 8px", color: "var(--danger)", maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis" }}>
 											{server.probe?.error ?? server.error ?? ""}

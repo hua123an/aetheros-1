@@ -132,6 +132,21 @@ test("official MCP clients bridge stdio, HTTP, and SSE tools with approval, pagi
 	}
 }, 30_000);
 
+test("audit probe selection only accepts annotated read-only tools", async () => {
+	const { selectAuditProbeTool } = await import("../dist/agent/mcp-tools.js");
+	assert.equal(selectAuditProbeTool([
+		{ name: "write", inputSchema: { type: "object" }, annotations: { destructiveHint: true } },
+		{ name: "echo", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+	])?.name, "echo");
+	assert.equal(selectAuditProbeTool([
+		{ name: "write", inputSchema: { type: "object" }, annotations: { destructiveHint: true } },
+		{ name: "plain", inputSchema: { type: "object" } },
+	]), undefined);
+	assert.equal(selectAuditProbeTool([
+		{ name: "unsafe-read", inputSchema: { type: "object" }, annotations: { readOnlyHint: true, destructiveHint: true } },
+	]), undefined);
+});
+
 test("connectors audit connects every server, probes a real call, and reports pool health", async () => {
 	const isolated = await mkdtemp(join(tmpdir(), "aether-mcp-audit-"));
 	process.env.AETHER_DIR = join(isolated, "data");
@@ -147,6 +162,7 @@ test("connectors audit connects every server, probes a real call, and reports po
 		await initializeNodeDatabase();
 		await configuration.saveMcpConfigurationText(JSON.stringify([
 			{ name: "good", command: process.execPath, args: [resolve("test/fixtures/mcp-server.mjs"), logPath], exposure: "deferred" },
+			{ name: "writeonly", command: process.execPath, args: [resolve("test/fixtures/mcp-server.mjs"), logPath], env: { AETHER_MCP_FIXTURE_WRITE_ONLY: "1" }, exposure: "deferred" },
 			{ name: "broken", command: process.execPath, args: ["-e", "process.exit(2)"], exposure: "deferred" },
 			{ name: "off", command: "unused-fixture-command", enabled: false },
 		]));
@@ -157,19 +173,23 @@ test("connectors audit connects every server, probes a real call, and reports po
 
 		const audit = await bridge.auditMcpConnectors({ cwd, probe: true });
 		const good = audit.servers.find((server) => server.name === "good");
+		const writeOnly = audit.servers.find((server) => server.name === "writeonly");
 		const broken = audit.servers.find((server) => server.name === "broken");
 		const off = audit.servers.find((server) => server.name === "off");
 		assert.equal(off?.status, "disabled");
 		assert.equal(good?.status, "connected");
 		assert.ok(good?.toolCount && good.toolCount >= 4, "audit enumerates the healthy server's tools");
-		// The probe issues one real tool call; the fixture's fixture_echo requires `text`,
-		// so the probe may report a validation error — what matters is that a real call
-		// round-trips through the shared pool client.
-		assert.ok(good?.probe, "audit probes a real tool call on the healthy server");
+		assert.equal(good?.probe?.tool, "fixture_echo", "audit probes the annotated read-only tool");
+		assert.equal(good?.probe?.ok, true, "read-only probe round-trips with placeholder args");
+		assert.equal(writeOnly?.status, "connected");
+		assert.equal(writeOnly?.toolCount, 1);
+		assert.equal(writeOnly?.probe, undefined, "audit skips servers that advertise no read-only tool");
 		assert.equal(broken?.status, "error");
 		assert.match(broken?.error ?? "", /exit|error|fail|timed/i);
-		assert.equal(audit.summary.connected, 1);
+		assert.equal(audit.summary.connected, 2);
 		assert.equal(audit.summary.failed, 1);
+		const callLog = await readFile(logPath, "utf8");
+		assert.equal(callLog.includes("fixture_write"), false, "audit must not invoke a destructive fixture tool");
 
 		// Prewarmed servers come from the shared pool, so the audit must not
 		// count them as new connections.

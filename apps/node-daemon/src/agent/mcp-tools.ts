@@ -609,9 +609,19 @@ function probeArgValue(key: string, property: unknown): unknown {
 }
 
 /**
+ * Pick a tool the connectors audit may call. Only an explicit read-only, non-destructive
+ * annotation is safe: falling back to the first listed tool can send mail, spend quota, or
+ * mutate remote state during a health check.
+ */
+export function selectAuditProbeTool(tools: Tool[]): Tool | undefined {
+	return tools.find((tool) => tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint !== true);
+}
+
+/**
  * Owner-initiated connectors audit: connect every enabled server (through the shared pool when
  * possible), enumerate its tools, and — unless `probe` is false — issue one lightweight real
- * call so the health report proves the connection round-trips, not just lists metadata.
+ * call on a read-only tool so the health report proves the connection round-trips. Servers
+ * that advertise no read-only tool are listed without a probe call.
  * Results are cached in the MCP server state for the Settings UI.
  */
 export async function auditMcpConnectors(input: {
@@ -619,7 +629,7 @@ export async function auditMcpConnectors(input: {
 	scope?: string;
 	/** Per-server connect + tools/list + optional probe call budget. */
 	perServerTimeoutMs?: number;
-	/** Issue one lightweight tool call per server (default true for the read-only ones). */
+	/** Issue one lightweight read-only tool call per server (default true). */
 	probe?: boolean;
 }): Promise<{
 	auditAt: string;
@@ -720,19 +730,19 @@ export async function auditMcpConnectors(input: {
 			const toolNames = discovered.map((tool) => tool.name);
 			base.toolCount = toolNames.length;
 			base.toolNames = toolNames;
-			// A lightweight real call proves the round-trip. Prefer a cheap read-only tool,
-			// and supply sensible placeholder arguments for tools that require input,
-			// so the probe does not fail on parameter validation.
+			// A lightweight real call proves the round-trip. Only a tool marked read-only
+			// is eligible; placeholder arguments keep required fields from failing validation.
 			if (probe && toolNames.length > 0) {
-				const candidate = discovered.find((tool) => tool.annotations?.readOnlyHint === true)
-					?? discovered[0];
-				const callArgs: Record<string, unknown> = buildProbeArgs(candidate);
-				const callStartedAt = Date.now();
-				try {
-					await client!.callTool({ name: candidate.name, arguments: callArgs }, undefined, { signal: new AbortController().signal, timeout: Math.min(8_000, perServerTimeoutMs) });
-					base.probe = { tool: candidate.name, ok: true, ms: Date.now() - callStartedAt };
-				} catch (error) {
-					base.probe = { tool: candidate.name, ok: false, ms: Date.now() - callStartedAt, error: describeMcpError(config, error) };
+				const candidate = selectAuditProbeTool(discovered);
+				if (candidate) {
+					const callArgs: Record<string, unknown> = buildProbeArgs(candidate);
+					const callStartedAt = Date.now();
+					try {
+						await client!.callTool({ name: candidate.name, arguments: callArgs }, undefined, { signal: new AbortController().signal, timeout: Math.min(8_000, perServerTimeoutMs) });
+						base.probe = { tool: candidate.name, ok: true, ms: Date.now() - callStartedAt };
+					} catch (error) {
+						base.probe = { tool: candidate.name, ok: false, ms: Date.now() - callStartedAt, error: describeMcpError(config, error) };
+					}
 				}
 			}
 			setMcpServerState(scope, digest, connectionId, {
