@@ -120,8 +120,14 @@ export function shouldDismissInterruptedStreamError(
 
 /** Pi turn_end closes one model/tool round. Only the daemon settlement closes the request. */
 export function isTerminalTurnEvent(type: string | undefined, status: unknown): boolean {
-	return type === "agent_settled" || (type === "turn_end" &&
-		["succeeded", "failed", "cancelled", "interrupted"].includes(String(status)));
+	// Pi's AgentSession emits its own `{ type: "agent_settled", aborted }` the moment the run
+	// loop finishes — without a `status` field, before the runtime's authoritative
+	// `{ status }` settlement, and before the final checkpoint message reaches the journal.
+	// Treating that statusless one as terminal settled the UI turn early: the completion
+	// notification fired as a false "执行失败", and the authoritative conversation fetch
+	// raced the journal write, leaving an empty assistant bubble on the finished turn.
+	return (type === "agent_settled" || type === "turn_end") &&
+		["succeeded", "failed", "cancelled", "interrupted"].includes(String(status));
 }
 
 /** Explicit terminal signals can share a settlement key. */

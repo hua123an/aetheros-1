@@ -65,7 +65,7 @@ describe("turn progress", () => {
 		expect(progress?.stage).toBe("tool");
 		expect(fromPool(progress?.label, SPINNER_VERBS.tool)).toBe(true);
 		expect(progress?.label).toContain("· apply_patch");
-		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled" })).toBeUndefined();
+		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled", status: "succeeded" })).toBeUndefined();
 	});
 
 	it("clears progress when either terminal signal arrives first", () => {
@@ -73,6 +73,20 @@ describe("turn progress", () => {
 			const progress = initialTurnProgress("one");
 			expect(reduceTurnProgress(progress, { instanceId: "one", type, status: "succeeded" })).toBeUndefined();
 		}
+	});
+
+	it("does not settle on Pi's own statusless agent_settled — the statused settlement is authoritative", () => {
+		// Pi 的 AgentSession 在 run 结束时先发 `{ type: "agent_settled", aborted }`（无 status），
+		// 此时 journal 还没落盘、权威结算也还没到。把它当终态会提前弹「执行失败」通知，
+		// 并让权威拉取与 journal 写入竞态，屏幕上留下空气泡。
+		const progress = reduceTurnProgress(initialTurnProgress("one"), {
+			instanceId: "one",
+			type: "pi_turn_complete",
+		});
+		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled" })).not.toBeUndefined();
+		expect(reduceTurnProgress(progress, { instanceId: "one", type: "turn_end" })).not.toBeUndefined();
+		// 权威结算（带 status）照常清空进度。
+		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled", status: "succeeded" })).toBeUndefined();
 	});
 
 	it("keeps a failed turn busy until its terminal settlement arrives", () => {
@@ -84,7 +98,7 @@ describe("turn progress", () => {
 		expect(progress?.stage).toBe("error");
 		expect(progress?.label).toMatch(/^⚠️ /);
 		expect(fromPool(progress?.label, SPINNER_VERBS.retry)).toBe(true);
-		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled" })).toBeUndefined();
+		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled", status: "failed" })).toBeUndefined();
 	});
 
 	it("treats a closed IPC stream as status recovery, not turn settlement", () => {
@@ -159,7 +173,7 @@ describe("turn progress", () => {
 		progress = reduceTurnProgress(progress, { instanceId: "test", type: "pi_turn_complete" }, 180);
 		expect(progress?.stage).toBe("responding");
 		expect(fromPool(progress?.label, SPINNER_VERBS.celebrating)).toBe(true);
-		expect(reduceTurnProgress(progress, { instanceId: "test", type: "agent_settled" }, 190)).toBeUndefined();
+		expect(reduceTurnProgress(progress, { instanceId: "test", type: "agent_settled", status: "succeeded" }, 190)).toBeUndefined();
 	});
 
 	it("marks pi_error as wrapping up until agent_settled arrives", () => {
@@ -249,7 +263,7 @@ describe("turn progress", () => {
 		let progress: TurnProgress | undefined = initialTurnProgress("one", 1_000);
 		progress = reduceTurnProgress(progress, { instanceId: "one", type: "turn_guard", toolCalls: 160, message: "已达工具调用预算（160），正在生成最终汇报" }, 2_000);
 		expect(progress?.guardMessage).toContain("最终汇报");
-		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled" }, 3_000)).toBeUndefined();
+		expect(reduceTurnProgress(progress, { instanceId: "one", type: "agent_settled", status: "succeeded" }, 3_000)).toBeUndefined();
 	});
 
 	it("settles a marked instance only after two missing-run snapshots", () => {
