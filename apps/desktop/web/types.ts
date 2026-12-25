@@ -453,6 +453,31 @@ export interface McpServerProbeResult {
 	error?: string;
 }
 
+export interface McpConnectorAuditServer {
+	name: string;
+	enabled: boolean;
+	exposure?: "direct" | "deferred";
+	transport: string;
+	status: McpServerSummary["status"];
+	toolCount: number;
+	toolNames: string[];
+	latencyMs: number;
+	probe?: { tool: string; ok: boolean; ms: number; error?: string };
+	error?: string;
+}
+
+export interface McpConnectorAudit {
+	auditAt: string;
+	cwd: string;
+	pool: {
+		poolSize: number;
+		entries: Array<{ key: string; warm: boolean; activeLeases: number; toolCount: number; broken: boolean; hasIdleTimer: boolean }>;
+		cooldowns: Array<{ key: string; error: string; retryAt: number }>;
+	};
+	servers: McpConnectorAuditServer[];
+	summary: { total: number; connected: number; failed: number; warmFromPool: number };
+}
+
 export interface SkillContentDetail {
 	id: string;
 	name: string;

@@ -149,6 +149,7 @@ import type {
 	GitStatusResult,
 	ImageContent,
 	ImportSkillResult,
+	McpConnectorAudit,
 	McpServerFormConfig,
 	McpServerProbeResult,
 	MediaSaveInput,
@@ -335,6 +336,10 @@ export const desktopApi = {
 		call<ConversationCapabilities>("toggle_mcp_server", { serverName, enabled, instanceId }),
 	testMcpServer: (serverName: string, instanceId?: string) =>
 		call<McpServerProbeResult>("test_mcp_server", { serverName, instanceId }, 1),
+	auditMcpConnectors: (instanceId?: string, options?: { perServerTimeoutMs?: number; probe?: boolean }) =>
+		call<McpConnectorAudit>("audit_mcp_connectors", { instanceId, ...options }, 5),
+	mcpPoolHealth: () =>
+		call<{ poolSize: number; entries: Array<{ key: string; warm: boolean; activeLeases: number; toolCount: number; broken: boolean; hasIdleTimer: boolean }>; cooldowns: Array<{ key: string; error: string; retryAt: number }> }>("mcp_pool_health"),
 	authorizeMcpServer: (serverName: string) =>
 		call<{ status: "authorized" | "redirect"; authorizeUrl?: string }>("authorize_mcp_server", { serverName }, 1),
 	clearMcpAuthorization: (serverName: string) => call<boolean>("clear_mcp_authorization", { serverName }, 1),

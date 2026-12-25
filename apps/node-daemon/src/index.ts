@@ -30,7 +30,7 @@ import { compactPiHistory, listPendingPiUiRequests, listPiCommands, respondToPiU
 import { writeTurnAudit } from "./agent/turn-audit.js";
 import { drainPiWorkerPool, enablePiWorkerPool, evictWarmInteractiveWorker, registerIdleSessionEventHandler } from "./agent/pi-worker-host.js";
 import { invalidateAetherModelRuntimeCache } from "./agent/pi-completion.js";
-import { disposeMcpPool, testMcpServerConnection } from "./agent/mcp-tools.js";
+import { disposeMcpPool, prewarmMcpPool, testMcpServerConnection, auditMcpConnectors, getMcpPoolHealth } from "./agent/mcp-tools.js";
 import { beginMcpAuthorization, clearMcpOAuth, pendingMcpAuthorizeUrl, setMcpOAuthAuthorizedHandler } from "./mcp-oauth.js";
 import { detectProjectPreview, disposeAllPreviews, getProjectPreviewStatus, startPreviewTunnel, startProjectPreview, stopPreviewTunnel, stopProjectPreview } from "./preview-ops.js";
 import { autoCompactIfNeeded, trimLaneHistory } from "./agent/auto-compact.js";
@@ -2640,6 +2640,22 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						respond(socket, id, await testMcpServerConnection({ name, cwd: probeCwd, scope }));
 						break;
 					}
+					case "audit_mcp_connectors": {
+						const scope = typeof op.instanceId === "string" && op.instanceId.trim() ? op.instanceId.trim() : undefined;
+						const sessionCwd = scope ? (await readSessions()).find((s) => s.sessionId === scope)?.cwd : undefined;
+						const auditCwd = sessionCwd ?? await defaultChatWorkspacePath();
+						respond(socket, id, await auditMcpConnectors({
+							cwd: auditCwd,
+							scope,
+							perServerTimeoutMs: typeof op.perServerTimeoutMs === "number" ? op.perServerTimeoutMs : undefined,
+							probe: op.probe !== false,
+						}));
+						break;
+					}
+					case "mcp_pool_health": {
+						respond(socket, id, getMcpPoolHealth());
+						break;
+					}
 					case "install_conversation_package": {
 						const scope = typeof op.instanceId === "string" && op.instanceId.trim() ? op.instanceId.trim() : undefined;
 						const sessionCwd = scope ? (await readSessions()).find((s) => s.sessionId === scope)?.cwd : undefined;
@@ -3230,6 +3246,9 @@ async function main(): Promise<void> {
 		const mcpImport = await importPiMcpConfiguration();
 		if (mcpImport.imported.length > 0) console.log(`[mcp] adopted ${mcpImport.imported.length} server(s) from agent/mcp.json: ${mcpImport.imported.join(", ")}`);
 		if (mcpImport.diagnostics.length > 0) console.warn(`[mcp] agent/mcp.json: ${mcpImport.diagnostics.join("; ")}`);
+		// Warm the shared pool for deferred MCP servers so the next agent turn
+		// reuses warm connections instead of paying cold stdio startup on the user's first token.
+		prewarmMcpPool();
 	} catch (error) {
 		console.warn(`[mcp] could not adopt agent/mcp.json: ${error instanceof Error ? error.message : String(error)}`);
 	}

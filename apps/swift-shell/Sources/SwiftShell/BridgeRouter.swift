@@ -299,6 +299,8 @@ final class BridgeRouter: @unchecked Sendable {
             guard let name = input["name"]?.stringValue, let data = input["data"]?.stringValue else { throw DaemonError.invalidRequest("extract_document_text requires name and data") }
             return .object(["text": .string(try await DocumentText.extract(name: name, data: data))])
         case "test_mcp_server": return try await appOp("test_mcp_server", input: input, timeoutMs: 45_000)
+        case "audit_mcp_connectors": return try await appOp("audit_mcp_connectors", input: input, timeoutMs: 120_000)
+        case "mcp_pool_health": return try await appOp("mcp_pool_health", input: input)
         // ---- Capture ----
         case "capture_preview_region":
             guard let webView else { throw DaemonError.serverError("no webview") }

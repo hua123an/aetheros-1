@@ -508,6 +508,225 @@ export type McpServerProbeResult = {
 	error?: string;
 };
 
+/** Live health snapshot of the shared MCP connection pool. */
+export function getMcpPoolHealth(): {
+	poolSize: number;
+	entries: Array<{ key: string; warm: boolean; activeLeases: number; toolCount: number; broken: boolean; hasIdleTimer: boolean }>;
+	cooldowns: Array<{ key: string; error: string; retryAt: number }>;
+} {
+	const entries = [...mcpPool.entries()].map(([key, entry]) => ({
+		key,
+		warm: !entry.broken,
+		activeLeases: entry.activeLeases,
+		toolCount: entry.discovered.length,
+		broken: entry.broken,
+		hasIdleTimer: Boolean(entry.idleTimer),
+	}));
+	const cooldowns = [...mcpFailedCooldown.entries()].map(([key, value]) => ({
+		key,
+		error: value.error,
+		retryAt: value.failedAt + MCP_FAILED_COOLDOWN_MS,
+	}));
+	return { poolSize: mcpPool.size, entries, cooldowns };
+}
+
+/**
+ * Warm the shared pool for every enabled `deferred` server at daemon boot and after config
+ * edits, so the next agent turn finds warm connections instead of paying cold stdio startup
+ * on the user's first token. Failures land in the 60s failure cooldown and show up in the
+ * pool-health snapshot and the connectors audit.
+ */
+export function prewarmMcpPool(): void {
+	void (async () => {
+		const configuration = await readMcpConfiguration();
+		const cwd = process.cwd();
+		for (const server of configuration.servers) {
+			if (!server.config.enabled || server.config.disabled) continue;
+			if (server.config.exposure !== "deferred") continue;
+			try {
+				const { warm, inflight } = ensurePooledMcpConnection(server, cwd);
+				if (warm) continue;
+				if (!inflight) continue;
+				await Promise.race([
+					inflight,
+					new Promise((resolve) => { const timer = setTimeout(resolve, 30_000); timer.unref?.(); }),
+				]);
+			} catch {
+				// Failure is recorded in mcpFailedCooldown; the health snapshot surfaces it.
+			}
+		}
+	})();
+}
+
+/**
+ * Owner-initiated connectors audit: connect every enabled server (through the shared pool when
+ * possible), enumerate its tools, and — unless `probe` is false — issue one lightweight real
+ * call so the health report proves the connection round-trips, not just lists metadata.
+ * Results are cached in the MCP server state for the Settings UI.
+ */
+export async function auditMcpConnectors(input: {
+	cwd: string;
+	scope?: string;
+	/** Per-server connect + tools/list + optional probe call budget. */
+	perServerTimeoutMs?: number;
+	/** Issue one lightweight tool call per server (default true for the read-only ones). */
+	probe?: boolean;
+}): Promise<{
+	auditAt: string;
+	cwd: string;
+	pool: ReturnType<typeof getMcpPoolHealth>;
+	servers: Array<{
+		name: string;
+		enabled: boolean;
+		exposure?: "direct" | "deferred";
+		transport: string;
+		status: McpServerState["status"];
+		toolCount: number;
+		toolNames: string[];
+		latencyMs: number;
+		probe?: { tool: string; ok: boolean; ms: number; error?: string };
+		error?: string;
+	}>;
+	summary: { total: number; connected: number; failed: number; warmFromPool: number };
+}> {
+	const configuration = await readMcpConfiguration();
+	const scope = input.scope?.trim() || "mcp-audit";
+	const perServerTimeoutMs = Math.max(3_000, Math.min(input.perServerTimeoutMs ?? 20_000, 60_000));
+	const probe = input.probe !== false;
+	const servers: Array<{
+		name: string;
+		enabled: boolean;
+		exposure?: "direct" | "deferred";
+		transport: string;
+		status: McpServerState["status"];
+		toolCount: number;
+		toolNames: string[];
+		latencyMs: number;
+		probe?: { tool: string; ok: boolean; ms: number; error?: string };
+		error?: string;
+	}> = [];
+	let connectedCount = 0;
+	let failedCount = 0;
+	let warmFromPoolCount = 0;
+
+	for (const { config, digest } of configuration.servers) {
+		const startedAt = Date.now();
+		const base: typeof servers[number] = {
+			name: config.name,
+			enabled: Boolean(config.enabled && !config.disabled),
+			...(config.exposure ? { exposure: config.exposure } : {}),
+			transport: config.transport ?? (config.command ? "stdio" : "http"),
+			status: "configured",
+			toolCount: 0,
+			toolNames: [],
+			latencyMs: 0,
+		};
+		if (!base.enabled) {
+			base.status = "disabled";
+			servers.push(base);
+			continue;
+		}
+		const connectionId = randomUUID();
+		let client: Client | undefined;
+		let discovered: Tool[] = [];
+		let pooled = false;
+		try {
+			const { warm, inflight, cooldownError } = ensurePooledMcpConnection({ config, digest }, input.cwd);
+			if (cooldownError) throw new Error(cooldownError);
+			if (warm) {
+				client = warm.client;
+				discovered = warm.discovered;
+				pooled = true;
+				warmFromPoolCount += 1;
+			} else if (inflight && config.exposure === "deferred") {
+				// Let the shared pool own this connection so later turns reuse it.
+				await Promise.race([
+					inflight,
+					new Promise((resolve) => { const timer = setTimeout(resolve, perServerTimeoutMs); timer.unref?.(); }),
+				]);
+				const after = ensurePooledMcpConnection({ config, digest }, input.cwd);
+				if (after.warm) {
+					client = after.warm.client;
+					discovered = after.warm.discovered;
+					pooled = true;
+					warmFromPoolCount += 1;
+				}
+			}
+			if (!client) {
+				const controller = new AbortController();
+				const timer = setTimeout(() => controller.abort(new Error(`连接超时 (${Math.round(perServerTimeoutMs / 1000)}s)`)), perServerTimeoutMs);
+				timer.unref();
+				try {
+					// Dedicated fallback connection, independent of the shared pool lifetime.
+					const connected = await connectMcpServer({ config, digest }, input.cwd, controller.signal);
+					client = connected.client;
+					discovered = connected.discovered;
+				} finally {
+					clearTimeout(timer);
+				}
+			}
+			connectedCount += 1;
+			base.status = "connected";
+			const toolNames = discovered.map((tool) => tool.name);
+			base.toolCount = toolNames.length;
+			base.toolNames = toolNames;
+			// A lightweight real call proves the round-trip. Pick a cheap read-only tool.
+			if (probe && toolNames.length > 0) {
+				const candidate = discovered.find((tool) => tool.annotations?.readOnlyHint === true)
+					?? discovered[0];
+				const callArgs: Record<string, unknown> = {};
+				const callStartedAt = Date.now();
+				try {
+					await client!.callTool({ name: candidate.name, arguments: callArgs }, undefined, { signal: new AbortController().signal, timeout: Math.min(5_000, perServerTimeoutMs) });
+					base.probe = { tool: candidate.name, ok: true, ms: Date.now() - callStartedAt };
+				} catch (error) {
+					base.probe = { tool: candidate.name, ok: false, ms: Date.now() - callStartedAt, error: describeMcpError(config, error) };
+				}
+			}
+			setMcpServerState(scope, digest, connectionId, {
+				name: config.name,
+				status: "connected",
+				toolCount: base.toolCount,
+				toolNames: base.toolNames,
+			});
+			base.latencyMs = Date.now() - startedAt;
+		} catch (error) {
+			failedCount += 1;
+			base.status = "error";
+			base.error = describeMcpError(config, error);
+			setMcpServerState(scope, digest, connectionId, {
+				name: config.name,
+				status: "error",
+				toolCount: 0,
+				toolNames: [],
+				error: base.error,
+			});
+			base.latencyMs = Date.now() - startedAt;
+			// Clean up any dedicated probe connection we opened.
+			if (!pooled && client) await client.close().catch(() => undefined);
+		}
+		if (!pooled && client && base.status === "connected") {
+			// The dedicated fallback connection is only for this audit; close it so the pool
+			// (if warmed) remains the source of truth for later turns.
+			await client.close().catch(() => undefined);
+		}
+		servers.push(base);
+	}
+
+	return {
+		auditAt: new Date().toISOString(),
+		cwd: input.cwd,
+		pool: getMcpPoolHealth(),
+		servers,
+		summary: {
+			total: configuration.servers.length,
+			connected: connectedCount,
+			failed: failedCount,
+			warmFromPool: warmFromPoolCount,
+		},
+	};
+}
+
 /**
  * Owner-initiated live connectivity probe for one configured MCP server.
  * Connects using the official MCP SDK client, enumerates exposed tools, caches the observed status
