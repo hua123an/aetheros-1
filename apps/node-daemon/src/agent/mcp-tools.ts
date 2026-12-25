@@ -559,6 +559,56 @@ export function prewarmMcpPool(): void {
 }
 
 /**
+ * Sensible placeholder arguments for the audit's one-shot probe call. Without them, tools that
+ * require input (most of them do) fail parameter validation and the probe reports a false
+ * negative. The values are inert placeholders — the probe only needs the call to round-trip.
+ */
+function buildProbeArgs(tool: { name: string; inputSchema?: unknown }): Record<string, unknown> {
+	const schema = tool.inputSchema as { required?: string[]; properties?: Record<string, unknown> } | undefined;
+	if (!schema?.required?.length) return {};
+	const args: Record<string, unknown> = {};
+	const properties = schema.properties ?? {};
+	for (const key of schema.required.slice(0, 8)) {
+		args[key] = probeArgValue(key, properties[key]);
+	}
+	// Some servers (firecrawl_search, tavily_search, etc.) validate a `url`/`query` field
+	// against a real value; a bare placeholder makes the call fail. Give well-known fields
+	// a plausible value so validation passes.
+	const urlish = ["url", "urls", "url_list", "website", "domain", "target_url", "href"];
+	for (const key of Object.keys(args)) {
+		if (urlish.includes(key.toLowerCase()) && args[key] === "") args[key] = "https://example.com";
+	}
+	const queryish = ["query", "q", "search", "keyword", "keywords", "text"];
+	for (const key of Object.keys(args)) {
+		if (queryish.includes(key.toLowerCase()) && args[key] === "") args[key] = "probe";
+	}
+	return args;
+}
+
+/** Pick a placeholder by JSON-schema type, defaulting to an empty string. */
+function probeArgValue(key: string, property: unknown): unknown {
+	if (typeof property === "object" && property !== null) {
+		const p = property as { type?: string; enum?: unknown[]; const?: unknown };
+		if (p.const !== undefined) return p.const;
+		if (Array.isArray(p.enum) && p.enum.length > 0) return p.enum[0];
+		switch (p.type) {
+			case "string": return "";
+			case "number":
+			case "integer": return 1;
+			case "boolean": return false;
+			case "array": return [];
+			case "object": return {};
+		}
+	}
+	// No type info: fall back to a key-name hint.
+	const upper = key.toUpperCase();
+	if (/URL|URLS|HREF|LINK/.test(upper)) return "https://example.com";
+	if (/COUNT|LIMIT|SIZE|PAGES|DEPTH|NUM/.test(upper)) return 1;
+	if (/ID$/.test(upper) || /ID_/.test(upper)) return "probe";
+	return "";
+}
+
+/**
  * Owner-initiated connectors audit: connect every enabled server (through the shared pool when
  * possible), enumerate its tools, and — unless `probe` is false — issue one lightweight real
  * call so the health report proves the connection round-trips, not just lists metadata.
@@ -670,14 +720,16 @@ export async function auditMcpConnectors(input: {
 			const toolNames = discovered.map((tool) => tool.name);
 			base.toolCount = toolNames.length;
 			base.toolNames = toolNames;
-			// A lightweight real call proves the round-trip. Pick a cheap read-only tool.
+			// A lightweight real call proves the round-trip. Prefer a cheap read-only tool,
+			// and supply sensible placeholder arguments for tools that require input,
+			// so the probe does not fail on parameter validation.
 			if (probe && toolNames.length > 0) {
 				const candidate = discovered.find((tool) => tool.annotations?.readOnlyHint === true)
 					?? discovered[0];
-				const callArgs: Record<string, unknown> = {};
+				const callArgs: Record<string, unknown> = buildProbeArgs(candidate);
 				const callStartedAt = Date.now();
 				try {
-					await client!.callTool({ name: candidate.name, arguments: callArgs }, undefined, { signal: new AbortController().signal, timeout: Math.min(5_000, perServerTimeoutMs) });
+					await client!.callTool({ name: candidate.name, arguments: callArgs }, undefined, { signal: new AbortController().signal, timeout: Math.min(8_000, perServerTimeoutMs) });
 					base.probe = { tool: candidate.name, ok: true, ms: Date.now() - callStartedAt };
 				} catch (error) {
 					base.probe = { tool: candidate.name, ok: false, ms: Date.now() - callStartedAt, error: describeMcpError(config, error) };
