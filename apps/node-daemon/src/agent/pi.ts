@@ -49,6 +49,7 @@ import { assertActionAuthorizationExecutable, authorizeAction, beginExecutionMan
 import { buildRuntimeContextAsync } from "../context-builder.js";
 import { getAppSettings, getUserProfile } from "../conversation-config.js";
 import { buildCompactPersonaSection, buildPersonaSection, createPersonaContextExtension } from "./persona-context.js";
+import { createPlanContextExtension, createUpdatePlanTool, planSessionIdFor } from "./plan-tools.js";
 import { tryAutomaticToolApproval } from "../approval-policy.js";
 import { recallContextMemory, type ContextMemoryRecord } from "../memory-ops.js";
 import { extractReferencedSessionIds, listReadableSessions, readCrossSession, searchCrossSessions } from "../session-recall.js";
@@ -844,6 +845,7 @@ export function buildActiveToolSections(selectedTools: Iterable<string>, options
 		// Lean mode: only what changes how the model calls tools, not what each tool is for.
 		// Full descriptions live in the tool schemas that are actually declared.
 		const capabilities = [
+			active.has("update_plan") ? "update_plan is the session plan board. Call it before multi-step work or file edits, then keep <aether_plan> current after each step." : "",
 			active.has("ask_user") ? "ask_user renders an inline choice/confirmation/input card; use it for key tradeoffs or before consequential actions." : "",
 			active.has("bash") ? "bash runs terminal commands through AetherOS authorization. Prefer targeted commands; if one times out, narrow it or pass an explicit larger timeout." : "",
 			active.has("read") || active.has("grep") || active.has("bash") ? "Batch independent tool calls in one response. Never batch a write with a read that must observe its result." : "",
@@ -882,6 +884,35 @@ export function buildActiveToolSections(selectedTools: Iterable<string>, options
 }
 
 /** Keep restored conversations informed when their tool set changes between turns, including continue/retry turns. */
+/**
+ * Periodic course-check injection for long tool-heavy turns. Every CHECKPOINT_EVERY tool
+ * results in the transcript, one short system-prompt line asks the model to re-confirm the
+ * path before the next call: is the information source still right, should it stop and ask
+ * instead of digging on. This is the anti-tunnel-vision guard — without it a model that
+ * misread the task keeps efficiently executing the wrong plan (the "15 minutes grepping the
+ * runtime for config that lives in ~/.aether/agent" failure).
+ */
+export const TOOL_CHECKPOINT_EVERY = 12;
+
+export function createToolCheckpointExtension(): ExtensionFactory {
+	return (pi) => {
+		pi.on("context_with_system", (event) => {
+			const systemIndex = event.messages.findIndex((message) => message.role === "system");
+			if (systemIndex < 0) return;
+			const systemMessage = event.messages[systemIndex] as import("@earendil-works/pi-ai").SystemMessage;
+			if (!systemMessage || typeof systemMessage.content !== "string") return;
+			const toolResults = event.messages.filter((message) => message.role === "toolResult").length;
+			if (toolResults === 0 || toolResults % TOOL_CHECKPOINT_EVERY !== 0) return;
+			const marker = `<aether_checkpoint n="${toolResults}">`;
+			if (systemMessage.content.includes(marker)) return;
+			const line = `${marker}\n⏸ 执行检查点：本轮已执行 ${toolResults} 次工具调用。暂停一步，回答三个问题再继续：(1) 当前信息来源仍是正确的吗？(2) 已有结果是否足以回答用户，可以收敛作答？(3) 若仍无进展，是否应停下来向用户确认方向，而不是继续同类尝试。`;
+			const messages = [...event.messages];
+			messages[systemIndex] = { ...systemMessage, content: `${systemMessage.content}\n\n${line}` };
+			return { messages };
+		});
+	};
+}
+
 export function createActiveToolContextExtension(fallbackActiveTools?: readonly string[], options?: { allowAutoSwarm?: boolean; lean?: boolean }): ExtensionFactory {
 	return (pi) => {
 		pi.on("before_agent_start", (event) => {
@@ -979,7 +1010,7 @@ export const AETHEROS_PREAMBLE = [
 	"",
 	"Execution policy:",
 	"- Simple request (one file, one command, one answer): act immediately. Do not write a plan, do not narrate, use the fewest tool calls, then answer.",
-	"- Complex request (multi-file, debugging, build/test, migration): first produce a short numbered plan (2-5 steps) and publish it with update_plan, then execute in order and update statuses. Parallelize independent reads/searches; do not repeat a read you already have.",
+	"- Complex request (multi-file, debugging, build/test, migration): first produce a short numbered plan (2-5 steps) and publish it with update_plan, then execute in order and update statuses. The current plan is also injected as <aether_plan> on every model step. File edits require a plan. Parallelize independent reads/searches; do not repeat a read you already have.",
 	"- Prefer direct tools over asking the user. Ask only when a missing choice genuinely changes the result.",
 	"- Verify before claiming done. Stop when the requested outcome is met; do not keep exploring for completeness.",
 	"- Keep the final answer concise: what changed, what was verified, and any remaining risk.",
@@ -1120,27 +1151,7 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 		const hasMandate = Boolean(getMandateId());
 		const activeTools = minimalContext ? (textOnly ? [] : tools) : [
 			...tools,
-			{
-				name: "update_plan",
-				label: "Update structured plan",
-				description: "Maintain a short structured plan for a complex task. Call this for multi-step work, and update statuses as steps start/finish. Simple one-step requests should not use it.",
-				parameters: Type.Object({
-					steps: Type.Array(Type.Object({
-						title: Type.String({ minLength: 1, maxLength: 200 }),
-						status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")]),
-					}), { minItems: 1, maxItems: 8 }),
-					explanation: Type.Optional(Type.String({ maxLength: 300 })),
-				}),
-				execute: async (_callId: string, params: { steps: Array<{ title: string; status: "pending" | "in_progress" | "completed" }>; explanation?: string }) => {
-					const steps = Array.isArray(params?.steps) ? params.steps.slice(0, 8).map((step) => ({
-						title: String(step?.title ?? "").slice(0, 200),
-						status: step?.status === "completed" ? "completed" as const : step?.status === "in_progress" ? "in_progress" as const : "pending" as const,
-					})).filter((step) => step.title.trim().length > 0) : [];
-					if (!steps.length) return { content: [{ type: "text" as const, text: "Plan requires at least one step." }], details: undefined, isError: true };
-					activeTurnCtx.onUiRequest?.({ type: "plan_updated", plan: { steps, explanation: params?.explanation, updatedAt: Date.now() } });
-					return { content: [{ type: "text" as const, text: `Plan updated: ${steps.map((step) => `${step.status === "completed" ? "[x]" : step.status === "in_progress" ? "[>]" : "[ ]"} ${step.title}`).join(" | ")}` }], details: undefined };
-				},
-			} as unknown as ToolDefinition,
+			createUpdatePlanTool(planSessionIdFor(uiSessionId), (event) => activeTurnCtx.onUiRequest?.(event)) as unknown as ToolDefinition,
 			...(uiSessionId && activeTurnCtx.onUiRequest ? [{
 				name: "ask_user",
 				label: "Ask user interactively",
@@ -1412,6 +1423,8 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 			createPersonaContextExtension(persona),
 			...(toolSearchPlan.enableToolSearch ? [createToolSearchExtension()] : []),
 			createToolSearchLimitGuardExtension(),
+			createToolCheckpointExtension(),
+			createPlanContextExtension(planSessionIdFor(uiSessionId)),
 			createProviderResponseTelemetryExtension(() => activeTurnCtx.onProviderStatus, { dynamic: true }),
 			(pi) => {
 				const skillCatalogBudget = (provider?: string, modelId?: string): number => {
